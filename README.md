@@ -149,6 +149,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Connect-ClaudeDesktop.ps1 
 
 配置方法参考：[MCP 官方 Claude Desktop 文档](https://modelcontextprotocol.io/docs/develop/connect-local-servers)。
 
+
+## 接入 Google Antigravity Desktop
+
+将 [Connect-Antigravity.ps1](Connect-Antigravity.ps1) 放在 `ClawdPet.exe` 同一目录。在该目录运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Connect-Antigravity.ps1
+```
+
+启动 ClawdPet，完全退出并重新打开 Antigravity，再开启一个本地会话。模型开始处理时桌宠显示「Antigravity · 思考中…」，正常完成时短暂显示「Antigravity · 回复完成」。在 Antigravity 中也可说「用 clawdpet 让桌宠挥手」。
+
+脚本在 `~/.gemini/config/` 注册本地 MCP 和生命周期 Hook，并备份有改动的现有配置。Hook 只把状态和会话标识交给桌宠，不保存提示词或读取对话日志。思考状态最长显示 120 秒，后续模型或工具事件会刷新计时。Codex 或 Claude Code 的忙碌状态可能优先显示。
+
+解除接入时，从 `mcp_config.json` 的 `mcpServers` 中移除 `clawdpet`，并从 `hooks.json` 移除 `clawdpet-lifecycle`，随后重启 Antigravity。
+
 ## 接入当前 Codex 应用
 
 在本文件夹执行一次（需要本机已有 `codex` 命令）：
