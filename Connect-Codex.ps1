@@ -7,7 +7,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $PetPath = [IO.Path]::GetFullPath($PetPath)
 if (-not $Remove -and -not (Test-Path -LiteralPath $PetPath -PathType Leaf)) { throw "Missing executable: $PetPath" }
-$cli = Get-Command $CodexPath -ErrorAction Stop
+$cli = Get-Command $CodexPath -ErrorAction SilentlyContinue
+if (-not $cli -and $CodexPath -eq 'codex') {
+    $pkg = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pkg) {
+        $candidate = Join-Path $pkg.InstallLocation 'app\resources\codex.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $cli = Get-Command $candidate -ErrorAction SilentlyContinue
+        }
+    }
+}
+if (-not $cli) { throw "Codex CLI not found: $CodexPath" }
 # Use Codex's own TOML parser/writer. Never rewrite unrelated settings ourselves.
 $listing = & $cli.Source mcp list --json
 if ($LASTEXITCODE -ne 0) { throw 'Could not read Codex MCP configuration.' }
