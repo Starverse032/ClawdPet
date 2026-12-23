@@ -24,6 +24,7 @@ try {
     }
     & "$PSScriptRoot\Verify-ClaudeCode.ps1" -PetPath $Executable
     & "$PSScriptRoot\Verify-CodexHooks.ps1" -PetPath $Executable
+    & "$PSScriptRoot\Verify-Antigravity.ps1" -PetPath $Executable
     & "$PSScriptRoot\Verify-Desktop.ps1" -Executable $Executable
     & "$PSScriptRoot\Verify-Desktop.ps1" -Executable $Executable -Codex
     Write-Output "SUCCESS: all isolated tests passed. Executable: $Executable"

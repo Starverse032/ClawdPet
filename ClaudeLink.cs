@@ -65,9 +65,10 @@ namespace ClawdPet
     class ClaudeActivity
     {
         public string Kind, Text, Event;
-        public string Source, Request, Turn;
+        public string Source, Request, Turn, Brand;
         public long Expires;
         public long Ticks;
+        public long StartTicks;
         public bool Active { get { return Kind == "working" || Kind == "waiting"; } }
         public bool Thinking { get { return Kind == "working"; } }
     }
@@ -173,8 +174,22 @@ namespace ClawdPet
                 sessions.TryGetValue(ev.Session, out previous);
                 ClaudeActivity activity = CodexHooks.Activity(ev, previous);
                 if (activity == null || (sessions.Count >= 64 && !sessions.ContainsKey(ev.Session))) return;
+                activity.Brand = "chatgpt";
+                activity.StartTicks = (previous != null && previous.Active && previous.Turn == ev.Turn && previous.StartTicks > 0)
+                    ? previous.StartTicks : ev.Ticks;
                 sessions[ev.Session] = activity;
                 lastEvent = "ChatGPT/" + ev.Event;
+                lastEventTicks = Math.Max(lastEventTicks, ev.Ticks);
+                return;
+            }
+            if (ev.Source == AntigravityHooks.Source)
+            {
+                ClaudeActivity previous;
+                sessions.TryGetValue(ev.Session, out previous);
+                ClaudeActivity activity = AntigravityHooks.Activity(ev, previous);
+                if (activity == null || (sessions.Count >= 64 && !sessions.ContainsKey(ev.Session))) return;
+                sessions[ev.Session] = activity;
+                lastEvent = "Antigravity/" + ev.Event;
                 lastEventTicks = Math.Max(lastEventTicks, ev.Ticks);
                 return;
             }
@@ -189,8 +204,11 @@ namespace ClawdPet
                 desktopRequests.Enqueue(ev.Request);
                 while (desktopRequests.Count > 32) desktopRequests.Dequeue();
                 if (ev.Action == "idle") { sessions.Remove(ev.Session); return; }
-                sessions[ev.Session] = new ClaudeActivity { Source = ev.Source, Request = ev.Request,
+                string brand = ev.Session.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 ? "antigravity"
+                    : ev.Source == "codex" ? "chatgpt" : "claude";
+                sessions[ev.Session] = new ClaudeActivity { Source = ev.Source, Request = ev.Request, Brand = brand,
                     Kind = ev.Action == "thinking" ? "working" : ev.Action, Event = ev.Event, Ticks = ev.Ticks,
+                    StartTicks = (previous != null && previous.Active && previous.StartTicks > 0) ? previous.StartTicks : ev.Ticks,
                     Expires = ev.Ticks + (long)ev.Duration * TimeSpan.TicksPerSecond,
                     Text = string.IsNullOrWhiteSpace(ev.Text) ? DesktopMcp.StateText(ev.Action, ev.Source) : DesktopMcp.CleanText(ev.Text) };
                 return;
@@ -198,7 +216,8 @@ namespace ClawdPet
             if (Array.IndexOf(Events, ev.Event) < 0) return;
             ClaudeActivity old;
             if (sessions.TryGetValue(ev.Session, out old) && old.Ticks > ev.Ticks) return;
-            ClaudeActivity a = new ClaudeActivity { Event = ev.Event, Ticks = ev.Ticks };
+            ClaudeActivity a = new ClaudeActivity { Event = ev.Event, Ticks = ev.Ticks, Brand = "claude",
+                StartTicks = (old != null && old.Active && old.StartTicks > 0) ? old.StartTicks : ev.Ticks };
             switch (ev.Event)
             {
                 case "SessionStart": a.Kind = "ready"; a.Text = "Claude Code 已连接～"; break;
@@ -257,6 +276,8 @@ namespace ClawdPet
             foreach (string key in remove) sessions.Remove(key);
             if (Current != null && Current.Source == CodexHooks.Source && Current.Thinking)
                 Current.Text = CodexHooks.ThinkText(utc);
+            if (Current != null && Current.Source == AntigravityHooks.Source && Current.Event != "PreToolUse" && Current.Thinking)
+                Current.Text = AntigravityHooks.ThinkText(utc);
         }
 
         public void Poll()
@@ -298,7 +319,7 @@ namespace ClawdPet
                 string snapshot = Json().Serialize(new { enabled = enabled, processId = Process.GetCurrentProcess().Id,
                     state = !enabled ? "disabled" : Current == null ? "idle" : Current.Kind,
                     text = !enabled ? "AI 联动已暂停" : StatusText, sessions = sessions.Count,
-                    source = Current == null ? null : Current.Source == CodexHooks.Source ? "chatgpt" : DesktopMcp.IsChatSource(Current.Source) ? Current.Source : "code",
+                    source = Current == null ? null : Current.Source == CodexHooks.Source ? "chatgpt" : Current.Source == AntigravityHooks.Source ? "antigravity" : DesktopMcp.IsChatSource(Current.Source) ? Current.Source : "code",
                     currentRequest = Current == null ? null : Current.Request, lastDesktopRequest = LastDesktopRequest,
                     desktopRequests = desktopRequests.ToArray(),
                     lastEvent = lastEvent, lastEventUtc = lastEventTicks == 0 ? null : new DateTime(lastEventTicks, DateTimeKind.Utc).ToString("o") });

@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  Clawd 桌宠 —— Claude Code 吉祥物 Clawd 的 Windows 桌面宠物
 //
 //  C# 5 / WinForms / .NET Framework 4.x，用 Windows 自带的 csc.exe 即可编译
@@ -36,7 +36,7 @@ namespace ClawdPet
     // ------------------------------------------------------------------ 入口
     static class Program
     {
-        public const string Version = "1.4.0";
+        public const string Version = "2.0.0";
         [STAThread]
         static int Main(string[] args)
         {
@@ -44,12 +44,20 @@ namespace ClawdPet
             if (args.Length > 0 && args[0] == "--desktop-mcp") return DesktopMcp.Run();
             if (args.Length > 0 && args[0] == "--codex-mcp") return DesktopMcp.Run("codex");
             if (args.Length > 0 && args[0] == "--codex-hook") return CodexHooks.Run();
+            if (args.Length > 0 && args[0] == "--antigravity-hook") return AntigravityHooks.Run(args.Length > 1 ? args[1] : null);
             // 每显示器 DPI 感知（清单里也声明了，这里是兜底）
             try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
             catch (Exception) { try { Native.SetProcessDPIAware(); } catch (Exception) { } }
 
             if (args.Length >= 2 && args[0] == "--make-icon") { IconMaker.WriteIco(args[1]); return 0; }
             if (args.Length >= 2 && args[0] == "--sheet") { SpriteSheet.Render(args[1]); return 0; }
+            if (args.Length >= 2 && args[0] == "--dump-dashboard")
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                DashboardForm.DumpPreviewTabs(args[1]);
+                return 0;
+            }
 
             bool created;
             using (Mutex mutex = new Mutex(true, "Local\\ClawdPet.SingleInstance", out created))
@@ -222,6 +230,16 @@ namespace ClawdPet
         public int Size = 3;              // 100% 缩放下每个子像素的像素数
         public bool Follow, Quiet;
         public bool WalkOnWindows = true, HideFullscreen = true, Reminders = true, ClaudeEnabled = true;
+        public PetSkin Skin = PetSkin.Classic;
+        public PetAccessory Accessory = PetAccessory.None;
+        public UiThemeMode Theme = UiThemeMode.Auto;
+        public int OpacityPercent = 100;
+        public int RemindMinutes = 45;
+        public bool SoundEnabled;
+        public bool GhostMode;
+        public bool RandomBuddyLook = true;
+        public int PomodoroFocusMin = 25;
+        public int PomodoroBreakMin = 5;
 
         public static string Dir
         {
@@ -231,11 +249,16 @@ namespace ClawdPet
 
         public static PetSettings Load()
         {
+            return LoadFrom(FilePath);
+        }
+
+        public static PetSettings LoadFrom(string path)
+        {
             PetSettings s = new PetSettings();
             try
             {
-                if (!File.Exists(FilePath)) return s;
-                foreach (string raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+                if (!File.Exists(path)) return s;
+                foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
                 {
                     int eq = raw.IndexOf('=');
                     if (eq <= 0) continue;
@@ -252,6 +275,16 @@ namespace ClawdPet
                         case "HideFullscreen": s.HideFullscreen = b; break;
                         case "Reminders": s.Reminders = b; break;
                         case "ClaudeEnabled": s.ClaudeEnabled = b; break;
+                        case "Skin": if (n >= 0 && n < Skins.All.Length) s.Skin = (PetSkin)n; break;
+                        case "Accessory": if (n >= 0 && n < Accessories.Names.Length) s.Accessory = (PetAccessory)n; break;
+                        case "Theme": if (n >= 0 && n <= 2) s.Theme = (UiThemeMode)n; break;
+                        case "OpacityPercent": if (n >= 40 && n <= 100) s.OpacityPercent = n; break;
+                        case "RemindMinutes": if (n >= 5 && n <= 180) s.RemindMinutes = n; break;
+                        case "SoundEnabled": s.SoundEnabled = b; break;
+                        case "GhostMode": s.GhostMode = b; break;
+                        case "RandomBuddyLook": s.RandomBuddyLook = b; break;
+                        case "PomodoroFocusMin": if (n >= 1 && n <= 180) s.PomodoroFocusMin = n; break;
+                        case "PomodoroBreakMin": if (n >= 1 && n <= 60) s.PomodoroBreakMin = n; break;
                     }
                 }
             }
@@ -261,13 +294,25 @@ namespace ClawdPet
 
         public void Save()
         {
+            SaveTo(FilePath);
+        }
+
+        public void SaveTo(string path)
+        {
             try
             {
-                Directory.CreateDirectory(Dir);
-                File.WriteAllText(FilePath, string.Join(Environment.NewLine, new string[] {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(path, string.Join(Environment.NewLine, new string[] {
                     "Size=" + Size, "Follow=" + B(Follow), "Quiet=" + B(Quiet), "WalkOnWindows=" + B(WalkOnWindows),
                     "HideFullscreen=" + B(HideFullscreen), "Reminders=" + B(Reminders),
-                    "ClaudeEnabled=" + B(ClaudeEnabled) }), Encoding.UTF8);
+                    "ClaudeEnabled=" + B(ClaudeEnabled),
+                    "Skin=" + (int)Skin, "Accessory=" + (int)Accessory, "Theme=" + (int)Theme,
+                    "OpacityPercent=" + OpacityPercent, "RemindMinutes=" + RemindMinutes,
+                    "SoundEnabled=" + B(SoundEnabled), "GhostMode=" + B(GhostMode),
+                    "RandomBuddyLook=" + B(RandomBuddyLook),
+                    "PomodoroFocusMin=" + PomodoroFocusMin, "PomodoroBreakMin=" + PomodoroBreakMin
+                }), Encoding.UTF8);
             }
             catch (Exception ex) { Log.Error(ex); }
         }
@@ -341,6 +386,24 @@ namespace ClawdPet
         public static readonly string[] ThinkDone = { "想好了！", "有思路了！", "就这么办！", "搞定！", "原来如此！" };
         public static readonly string[] Remind = {
             "已经陪你 {0} 分钟啦，起来活动一下吧～", "工作 {0} 分钟了，喝口水、看看远方吧", "{0} 分钟过去啦，伸个懒腰？" };
+        public static readonly string[] Coffee = {
+            "咕噜咕噜，满血复活！", "谢谢投喂热咖啡～", "好香呀，写代码更有动力啦！", "咖啡因 +100%！" };
+        public static readonly string[] BallKick = {
+            "看球！", "好球！", "接招吧～", "咚！飞出去啦！" };
+        public static readonly string[] Stretch = {
+            "唔——伸个大懒腰！", "咔嚓，舒坦～", "放松一下肩膀吧" };
+        public static readonly string[] PomoFocusStart = {
+            "专注 {0} 分钟开始，我陪你！", "进入心流模式：{0} 分钟" };
+        public static readonly string[] PomoFiveMin = {
+            "还有 5 分钟，收个尾吧～", "坚持一下，马上就完成啦！" };
+        public static readonly string[] PomoFocusDone = {
+            "番茄钟完成啦！你超棒！", "搞定一轮专注，起来喝口水吧～" };
+        public static readonly string[] PomoBreakDone = {
+            "休息好啦，继续加油！", "充好电，准备下一轮～" };
+        public static readonly string[] LevelUp = {
+            "亲密度升到 Lv.{0}「{1}」啦！", "耶！我们成为 Lv.{0}「{1}」！" };
+        public static readonly string[] WarmAffection = {
+            "能一直陪着你真好～", "今天也在认真努力呢，我都知道", "有我在，Bug 都会乖乖让路" };
         // Claude Code 风格的“思考中”动词
         public static readonly string[] Verbs = {
             "Clauding", "Pondering", "Noodling", "Percolating", "Combobulating", "Ruminating", "Cogitating",
@@ -371,6 +434,7 @@ namespace ClawdPet
         public ArmStyle ArmL = ArmStyle.Normal, ArmR = ArmStyle.Normal;
         public EyeStyle Eyes = EyeStyle.Open;
         public bool Blush;
+        public bool HoldingCoffee;
         public int Frame = -1;    // >= 0：画敲键盘动画的这一帧（见 Typing），忽略上面的参数
         public bool Mirror;       // 敲键盘帧水平镜像（笔记本放在左边）
 
@@ -378,7 +442,8 @@ namespace ClawdPet
         {
             if (Frame >= 0) return "T" + Frame + (Mirror ? "m" : "") + (Eyes == EyeStyle.Closed ? "c" : "");
             return BodyW + "," + BodyH + "," + LegLen + "," + LegDX + "," + OffX + "," + EyeDX + "," + EyeDY + ","
-                + Lift[0] + Lift[1] + Lift[2] + Lift[3] + "," + (int)ArmL + (int)ArmR + (int)Eyes + (Blush ? "b" : "");
+                + Lift[0] + Lift[1] + Lift[2] + Lift[3] + "," + (int)ArmL + (int)ArmR + (int)Eyes
+                + (Blush ? "b" : "") + (HoldingCoffee ? "k" : "");
         }
     }
 
@@ -387,14 +452,15 @@ namespace ClawdPet
         public static readonly Color BodyColor = Color.FromArgb(215, 119, 87);   // Claude 橙 #D77757
         public static readonly Color EyeColor = Color.FromArgb(28, 20, 18);
         public static readonly Color BlushColor = Color.FromArgb(245, 158, 150);
-        // 精灵包围盒（子像素，相对脚底中心），留出手臂、拉伸、阴影的空间
-        public const int BoxLeft = -21, BoxTop = -27, BoxW = 42, BoxH = 29;
+        // 精灵包围盒（子像素，相对脚底中心），留出手臂、拉伸、配饰（皇冠/圣诞帽/嫩芽）、阴影的空间
+        public const int BoxLeft = -22, BoxTop = -36, BoxW = 44, BoxH = 38;
 
         public static readonly string[] HeartPat = { ".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..." };
         public static readonly string[] ZedPat = { "XXXX", "..X.", ".X..", "XXXX" };
         public static readonly string[] BangPat = { "XX", "XX", "XX", "..", "XX" };
         public static readonly string[] DropPat = { ".X.", ".X.", "XXX", "XXX", ".X." };
         public static readonly string[] StarPat = { "..X..", ".XXX.", "XXXXX", ".XXX.", "..X.." };
+        public static readonly string[] SparklePat = { "..X..", "..X..", "XX.XX", "..X..", "..X.." };
         public static readonly string[] NotePat = { "..XXX", "..X.X", "..X..", "XXX..", "XXX.." };
         static readonly string[] SquintPat = { "X..", ".X.", "..X", ".X.", "X.." };
         static readonly string[] DizzyPat = { "X.X", ".X.", "X.X" };
@@ -419,13 +485,20 @@ namespace ClawdPet
             }
         }
 
-        /// <summary>在 (ox, oy)=脚底中心 处画 Clawd；ps = 每个子像素的像素数。</summary>
+        /// <summary>在 (ox, oy)=脚底中心 处画 Clawd（默认经典皮肤、无配饰）。</summary>
         public static void DrawSprite(Graphics g, float ox, float oy, float ps, Pose p)
         {
-            if (p.Frame >= 0) { Typing.Draw(g, ox, oy, ps, p.Frame, p.Mirror, p.Eyes == EyeStyle.Closed); return; }
+            DrawSprite(g, ox, oy, ps, p, Skins.Classic, PetAccessory.None);
+        }
+
+        /// <summary>在 (ox, oy)=脚底中心 处画带皮肤与配饰的 Clawd；ps = 每个子像素的像素数。</summary>
+        public static void DrawSprite(Graphics g, float ox, float oy, float ps, Pose p, SkinPalette skin, PetAccessory acc)
+        {
+            if (skin == null) skin = Skins.Classic;
+            if (p.Frame >= 0) { Typing.Draw(g, ox, oy, ps, p.Frame, p.Mirror, p.Eyes == EyeStyle.Closed, skin, acc); return; }
             ox += p.OffX * ps;
-            using (SolidBrush body = new SolidBrush(BodyColor))
-            using (SolidBrush eye = new SolidBrush(EyeColor))
+            using (SolidBrush body = new SolidBrush(skin.Body))
+            using (SolidBrush eye = new SolidBrush(skin.Eye))
             {
                 int bw = p.BodyW, bh = p.BodyH;
                 int bottom = -p.LegLen, top = bottom - bh, left = -bw / 2, right = left + bw;
@@ -456,11 +529,160 @@ namespace ClawdPet
                 Eye(g, eye, ox, oy, ps, p.Eyes, ex + p.EyeDX, ey, false);
 
                 if (p.Blush)
-                    using (SolidBrush bl = new SolidBrush(BlushColor))
+                    using (SolidBrush bl = new SolidBrush(skin.Blush))
                     {
                         R(g, bl, ox, oy, ps, -ex - 3, eyBase + 5, 3, 1);
                         R(g, bl, ox, oy, ps, ex, eyBase + 5, 3, 1);
                     }
+
+                // 配饰
+                if (acc != PetAccessory.None)
+                    DrawAccessory(g, ox, oy, ps, acc, left, right, top, ey, p.EyeDX, true);
+
+                // 手捧咖啡杯
+                if (p.HoldingCoffee)
+                    DrawCoffeeCup(g, ox, oy, ps, right + 1, armY - 2);
+            }
+        }
+
+        public static void DrawCoffeeCup(Graphics g, float ox, float oy, float ps, int x, int y)
+        {
+            using (SolidBrush cup = new SolidBrush(Color.FromArgb(248, 244, 236)))
+            using (SolidBrush trim = new SolidBrush(Color.FromArgb(148, 92, 58)))
+            using (SolidBrush outline = new SolidBrush(Color.FromArgb(72, 52, 42)))
+            using (SolidBrush coffee = new SolidBrush(Color.FromArgb(106, 62, 36)))
+            {
+                // Cup outline and white ceramic body
+                R(g, outline, ox, oy, ps, x, y, 6, 6);
+                R(g, cup, ox, oy, ps, x + 1, y + 1, 4, 4);
+                R(g, coffee, ox, oy, ps, x + 1, y + 1, 4, 1);
+                // Coffee sleeve stripe
+                R(g, trim, ox, oy, ps, x + 1, y + 3, 4, 1);
+                // Handle on right side
+                R(g, outline, ox, oy, ps, x + 6, y + 1, 1, 3);
+                R(g, cup, ox, oy, ps, x + 6, y + 2, 1, 1);
+                R(g, outline, ox, oy, ps, x + 7, y + 2, 1, 1);
+            }
+        }
+
+        public static void DrawAccessory(Graphics g, float ox, float oy, float ps, PetAccessory acc,
+            int left, int right, int top, int ey, int eyeDX, bool drawEyeWear)
+        {
+            switch (acc)
+            {
+                case PetAccessory.Headphones:
+                    using (SolidBrush band = new SolidBrush(Color.FromArgb(52, 54, 62)))
+                    using (SolidBrush pad = new SolidBrush(Color.FromArgb(74, 198, 224)))
+                    using (SolidBrush padDark = new SolidBrush(Color.FromArgb(40, 138, 168)))
+                    {
+                        R(g, band, ox, oy, ps, left + 2, top - 3, (right - left) - 4, 2);
+                        R(g, band, ox, oy, ps, left, top - 1, 2, 5);
+                        R(g, band, ox, oy, ps, right - 2, top - 1, 2, 5);
+                        // Left & right ear cups
+                        R(g, band, ox, oy, ps, left - 2, top + 2, 3, 7);
+                        R(g, pad, ox, oy, ps, left - 1, top + 3, 1, 5);
+                        R(g, padDark, ox, oy, ps, left - 2, top + 4, 1, 3);
+                        R(g, band, ox, oy, ps, right - 1, top + 2, 3, 7);
+                        R(g, pad, ox, oy, ps, right, top + 3, 1, 5);
+                        R(g, padDark, ox, oy, ps, right + 1, top + 4, 1, 3);
+                    }
+                    break;
+                case PetAccessory.Sunglasses:
+                    if (!drawEyeWear) break;
+                    using (SolidBrush frame = new SolidBrush(Color.FromArgb(24, 24, 30)))
+                    using (SolidBrush lens = new SolidBrush(Color.FromArgb(46, 56, 72)))
+                    using (SolidBrush glint = new SolidBrush(Color.FromArgb(215, 240, 255)))
+                    {
+                        int gx = eyeDX;
+                        // Bridge & arms
+                        R(g, frame, ox, oy, ps, -12 + gx, ey, 24, 1);
+                        R(g, frame, ox, oy, ps, -11 + gx, ey, 8, 5);
+                        R(g, frame, ox, oy, ps, 3 + gx, ey, 8, 5);
+                        R(g, frame, ox, oy, ps, -3 + gx, ey + 1, 6, 1);
+                        // Lenses
+                        R(g, lens, ox, oy, ps, -10 + gx, ey + 1, 6, 3);
+                        R(g, lens, ox, oy, ps, 4 + gx, ey + 1, 6, 3);
+                        // Diagonal shine glints
+                        R(g, glint, ox, oy, ps, -9 + gx, ey + 1, 2, 1);
+                        R(g, glint, ox, oy, ps, -8 + gx, ey + 2, 1, 1);
+                        R(g, glint, ox, oy, ps, 5 + gx, ey + 1, 2, 1);
+                        R(g, glint, ox, oy, ps, 6 + gx, ey + 2, 1, 1);
+                    }
+                    break;
+                case PetAccessory.Crown:
+                    using (SolidBrush gold = new SolidBrush(Color.FromArgb(250, 204, 62)))
+                    using (SolidBrush goldDark = new SolidBrush(Color.FromArgb(204, 148, 28)))
+                    using (SolidBrush gem = new SolidBrush(Color.FromArgb(232, 68, 92)))
+                    using (SolidBrush shine = new SolidBrush(Color.FromArgb(255, 246, 180)))
+                    {
+                        R(g, goldDark, ox, oy, ps, -7, top - 2, 14, 2);
+                        R(g, gold, ox, oy, ps, -7, top - 4, 14, 3);
+                        // Three pointed tips
+                        R(g, gold, ox, oy, ps, -7, top - 7, 3, 3);
+                        R(g, gold, ox, oy, ps, -2, top - 8, 4, 4);
+                        R(g, gold, ox, oy, ps, 4, top - 7, 3, 3);
+                        R(g, shine, ox, oy, ps, -1, top - 7, 2, 2);
+                        R(g, gem, ox, oy, ps, -1, top - 3, 2, 2);
+                    }
+                    break;
+                case PetAccessory.SantaHat:
+                    using (SolidBrush red = new SolidBrush(Color.FromArgb(218, 52, 56)))
+                    using (SolidBrush redDark = new SolidBrush(Color.FromArgb(172, 34, 38)))
+                    using (SolidBrush white = new SolidBrush(Color.FromArgb(250, 248, 244)))
+                    {
+                        // White brim
+                        R(g, white, ox, oy, ps, -12, top - 2, 24, 3);
+                        // Tapered red body
+                        R(g, red, ox, oy, ps, -9, top - 5, 18, 3);
+                        R(g, red, ox, oy, ps, -6, top - 8, 13, 3);
+                        R(g, redDark, ox, oy, ps, -4, top - 10, 10, 2);
+                        R(g, red, ox, oy, ps, 2, top - 9, 8, 2);
+                        R(g, redDark, ox, oy, ps, 7, top - 7, 5, 2);
+                        // Hanging white pom-pom
+                        R(g, white, ox, oy, ps, 10, top - 6, 4, 4);
+                    }
+                    break;
+                case PetAccessory.Ribbon:
+                    using (SolidBrush pink = new SolidBrush(Color.FromArgb(238, 86, 128)))
+                    using (SolidBrush pinkLight = new SolidBrush(Color.FromArgb(255, 148, 178)))
+                    using (SolidBrush knot = new SolidBrush(Color.FromArgb(196, 48, 92)))
+                    {
+                        int rx = 5, ry = top - 2;
+                        R(g, pink, ox, oy, ps, rx - 4, ry - 3, 4, 5);
+                        R(g, pink, ox, oy, ps, rx + 2, ry - 3, 4, 5);
+                        R(g, pinkLight, ox, oy, ps, rx - 3, ry - 2, 2, 2);
+                        R(g, pinkLight, ox, oy, ps, rx + 3, ry - 2, 2, 2);
+                        R(g, knot, ox, oy, ps, rx, ry - 2, 2, 3);
+                        R(g, pink, ox, oy, ps, rx - 2, ry + 1, 2, 3);
+                        R(g, pink, ox, oy, ps, rx + 2, ry + 1, 2, 3);
+                    }
+                    break;
+                case PetAccessory.Beret:
+                    using (SolidBrush wine = new SolidBrush(Color.FromArgb(148, 52, 68)))
+                    using (SolidBrush wineDark = new SolidBrush(Color.FromArgb(106, 32, 46)))
+                    using (SolidBrush wineHi = new SolidBrush(Color.FromArgb(186, 82, 98)))
+                    {
+                        R(g, wineDark, ox, oy, ps, -10, top - 1, 20, 2);
+                        R(g, wine, ox, oy, ps, -12, top - 4, 22, 3);
+                        R(g, wine, ox, oy, ps, -9, top - 6, 17, 2);
+                        R(g, wineHi, ox, oy, ps, -6, top - 5, 6, 1);
+                        R(g, wineDark, ox, oy, ps, -1, top - 8, 2, 2);
+                    }
+                    break;
+                case PetAccessory.Sprout:
+                    using (SolidBrush stem = new SolidBrush(Color.FromArgb(72, 168, 86)))
+                    using (SolidBrush leaf = new SolidBrush(Color.FromArgb(116, 214, 96)))
+                    using (SolidBrush leafDark = new SolidBrush(Color.FromArgb(66, 154, 72)))
+                    {
+                        R(g, stem, ox, oy, ps, -1, top - 5, 2, 5);
+                        // Left leaf
+                        R(g, leafDark, ox, oy, ps, -6, top - 6, 5, 2);
+                        R(g, leaf, ox, oy, ps, -6, top - 7, 4, 2);
+                        // Right leaf
+                        R(g, leafDark, ox, oy, ps, 1, top - 7, 5, 2);
+                        R(g, leaf, ox, oy, ps, 2, top - 8, 4, 2);
+                    }
+                    break;
             }
         }
 
@@ -644,11 +866,18 @@ namespace ClawdPet
 
         public static void Draw(Graphics g, float ox, float oy, float ps, int frame, bool mirror, bool blink)
         {
+            Draw(g, ox, oy, ps, frame, mirror, blink, Skins.Classic, PetAccessory.None);
+        }
+
+        public static void Draw(Graphics g, float ox, float oy, float ps, int frame, bool mirror, bool blink,
+            SkinPalette skin, PetAccessory acc)
+        {
+            if (skin == null) skin = Skins.Classic;
             int[] f = frames[frame];
-            using (SolidBrush body = new SolidBrush(Art.BodyColor))
-            using (SolidBrush shade = new SolidBrush(ShadeColor))
-            using (SolidBrush eye = new SolidBrush(Art.EyeColor))
-            using (SolidBrush laptop = new SolidBrush(LaptopColor))
+            using (SolidBrush body = new SolidBrush(skin.Body))
+            using (SolidBrush shade = new SolidBrush(skin.Shade))
+            using (SolidBrush eye = new SolidBrush(skin.Eye))
+            using (SolidBrush laptop = new SolidBrush(skin.Laptop))
             {
                 Brush[] brushes = { body, shade, eye, laptop };
                 for (int k = 0; k < f.Length; k += 5)
@@ -658,6 +887,11 @@ namespace ClawdPet
                     if (mirror) x = -x - w;
                     g.FillRectangle(brushes[f[k]], ox + x * ps, oy + y * ps, w * ps, h * ps);
                 }
+            }
+            if (acc != PetAccessory.None && acc != PetAccessory.Sunglasses)
+            {
+                int headTop = (frame == 6) ? -21 : (frame == 7 || frame == 8 || frame == 9 || frame == 10 || frame == 11) ? -17 : (frame == 0 || frame == 12) ? -19 : -20;
+                Art.DrawAccessory(g, ox, oy, ps, acc, -12, 12, headTop, headTop + 4, 0, false);
             }
         }
     }
@@ -702,6 +936,8 @@ namespace ClawdPet
         public double Age, Life;
         public bool Thinking;
         public bool High;   // 头顶有“！”或晕眩星星时把气泡抬高，别挡住它们
+        public Color AccentColor;
+        public float Progress = -1f;   // >= 0 时在底部绘制细进度条（番茄钟迷你胶囊）
         public float Alpha
         {
             get
@@ -710,16 +946,28 @@ namespace ClawdPet
                 return (float)Math.Max(0, Math.Min(1, a));
             }
         }
+        public float LiftOffset
+        {
+            get
+            {
+                double t = Math.Max(0, Math.Min(1, Age / 0.16));
+                double inv = 1.0 - t;
+                return (float)(inv * inv * 4.5);
+            }
+        }
     }
 
     class BubbleLayout
     {
         public RectangleF Box;
-        public float TailX, Tail, Rad, Pad, GlyphW, TextW, TextH, Ui, Alpha;
+        public float TailX, Tail, Rad, Pad, GlyphW, TextW, TextH, Ui, Alpha, AccentW;
         public bool TailDown;
         public string Text, Glyph;
         public Font Font, GlyphFont;
         public Rectangle Bounds;
+        public Color AccentColor;
+        public float Progress = -1f;
+        public UiPalette Palette;
     }
 
     static class BubbleArt
@@ -750,11 +998,22 @@ namespace ClawdPet
         /// <summary>计算气泡位置：anchorX 为宠物中心，headY 为头顶，footY 为脚底，mon 为所在显示器。</summary>
         public static BubbleLayout Layout(string text, string glyph, float ui, float anchorX, float headY, float footY, Rectangle mon)
         {
+            return Layout(text, glyph, ui, anchorX, headY, footY, mon, Color.Empty, -1f, ThemeHelper.GetPalette(UiThemeMode.Light));
+        }
+
+        public static BubbleLayout Layout(string text, string glyph, float ui, float anchorX, float headY, float footY,
+            Rectangle mon, Color accentColor, float progress, UiPalette palette)
+        {
+            if (palette == null) palette = ThemeHelper.GetPalette(UiThemeMode.Light);
             BubbleLayout L = new BubbleLayout();
             L.Ui = ui; L.Text = text; L.Glyph = glyph;
+            L.AccentColor = accentColor;
+            L.Progress = progress;
+            L.Palette = palette;
             L.Font = Fonts.Text(13.5f * ui);
             L.Pad = 8 * ui; L.Tail = 6 * ui; L.Rad = 8 * ui;
-            SizeF ts = Measure(text, L.Font, 210 * ui);
+            L.AccentW = accentColor.IsEmpty ? 0 : 7 * ui;
+            SizeF ts = Measure(text, L.Font, 218 * ui);
             L.TextW = (float)Math.Ceiling(ts.Width);
             L.TextH = (float)Math.Ceiling(ts.Height);
             if (glyph != null)
@@ -762,8 +1021,9 @@ namespace ClawdPet
                 L.GlyphFont = Fonts.Symbol(16f * ui);
                 L.GlyphW = (float)Math.Ceiling(17 * ui);   // 固定宽度，避免转圈图标让气泡抖动
             }
-            float w = L.TextW + L.GlyphW + 2 * L.Pad;
-            float h = Math.Max(L.TextH + 2 * L.Pad, 2 * L.Rad + 2);
+            float w = L.TextW + L.GlyphW + L.AccentW + 2 * L.Pad;
+            float progExtra = progress >= 0 ? 5 * ui : 0;
+            float h = Math.Max(L.TextH + 2 * L.Pad + progExtra, 2 * L.Rad + 2);
             float x = anchorX - w / 2;
             x = Math.Max(mon.Left + 4, Math.Min(mon.Right - 4 - w, x));
             float y = headY - 3 * ui - L.Tail - h;
@@ -796,46 +1056,85 @@ namespace ClawdPet
         {
             int a = (int)Math.Round(255 * Math.Max(0, Math.Min(1, L.Alpha)));
             if (a < 3) return;
+            UiPalette pal = L.Palette ?? ThemeHelper.GetPalette(UiThemeMode.Light);
+            Color borderCol = L.AccentColor.IsEmpty ? pal.BubbleBorder : L.AccentColor;
             SmoothingMode oldSm = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath path = Shape(L.Box, L.Rad, L.TailX, L.Tail, L.TailDown))
             {
                 using (GraphicsPath sh = (GraphicsPath)path.Clone())
                 using (Matrix mx = new Matrix(1, 0, 0, 1, 0, 2 * L.Ui))
-                using (SolidBrush sb = new SolidBrush(Color.FromArgb(a * 45 / 255, 0, 0, 0)))
+                using (SolidBrush sb = new SolidBrush(Color.FromArgb(a * pal.BubbleShadow.A / 255, pal.BubbleShadow)))
                 {
                     sh.Transform(mx);
                     g.FillPath(sb, sh);
                 }
-                using (SolidBrush fb = new SolidBrush(Color.FromArgb(a * 250 / 255, 255, 255, 255))) g.FillPath(fb, path);
-                using (Pen pen = new Pen(Color.FromArgb(a, 188, 96, 68), Math.Max(1f, 1.5f * L.Ui)))
+                using (SolidBrush fb = new SolidBrush(Color.FromArgb(a * pal.BubbleBg.A / 255, pal.BubbleBg)))
+                    g.FillPath(fb, path);
+                using (Pen pen = new Pen(Color.FromArgb(a, borderCol), Math.Max(1f, 1.5f * L.Ui)))
                 {
                     pen.LineJoin = LineJoin.Round;
                     g.DrawPath(pen, path);
                 }
             }
+
+            float tx = L.Box.X + L.Pad;
+            float ty = L.Box.Y + L.Pad - (L.Progress >= 0 ? 1.5f * L.Ui : 0);
+
+            if (!L.AccentColor.IsEmpty)
+            {
+                float barW = Math.Max(2.5f, 3f * L.Ui);
+                float barH = Math.Max(10f, L.TextH - 1f * L.Ui);
+                float barY = ty + (L.TextH - barH) / 2f;
+                RectangleF bar = new RectangleF(tx, barY, barW, barH);
+                using (GraphicsPath bp = ThemeHelper.RoundedRect(bar, barW / 2f))
+                using (SolidBrush ab = new SolidBrush(Color.FromArgb(a, L.AccentColor)))
+                    g.FillPath(ab, bp);
+                tx += L.AccentW;
+            }
+
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float tx = L.Box.X + L.Pad, ty = L.Box.Y + L.Pad;
             if (L.Glyph != null)
             {
+                Color gc = L.AccentColor.IsEmpty ? pal.Accent : L.AccentColor;
                 float lineH = L.Font.GetHeight(), gh = L.GlyphFont.GetHeight();
-                using (SolidBrush gb = new SolidBrush(Color.FromArgb(a, Art.BodyColor)))
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(a, gc)))
                     g.DrawString(L.Glyph, L.GlyphFont, gb, tx, ty + (lineH - gh) / 2, SF);
             }
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb(a, 40, 36, 34)))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(a, pal.BubbleText)))
                 g.DrawString(L.Text, L.Font, tb, new RectangleF(tx + L.GlyphW, ty, L.TextW + 2, L.TextH + 2), SF);
+
+            if (L.Progress >= 0)
+            {
+                float pClamp = Math.Max(0f, Math.Min(1f, L.Progress));
+                float pw = L.Box.Width - 2 * L.Pad;
+                float ph = Math.Max(2.5f, 3f * L.Ui);
+                float px = L.Box.X + L.Pad;
+                float py = L.Box.Bottom - ph - 4.5f * L.Ui;
+                using (GraphicsPath tp = ThemeHelper.RoundedRect(new RectangleF(px, py, pw, ph), ph / 2f))
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(a * 160 / 255, pal.TrackBg)))
+                    g.FillPath(tb, tp);
+                if (pClamp > 0.01f)
+                {
+                    Color fc = L.AccentColor.IsEmpty ? pal.Accent : L.AccentColor;
+                    using (GraphicsPath fp = ThemeHelper.RoundedRect(new RectangleF(px, py, Math.Max(ph, pw * pClamp), ph), ph / 2f))
+                    using (SolidBrush fb = new SolidBrush(Color.FromArgb(a, fc)))
+                        g.FillPath(fb, fp);
+                }
+            }
             g.SmoothingMode = oldSm;
         }
     }
 
     // ------------------------------------------------------------------ 粒子
-    enum PK { Heart, Zed, Dust, Sweat, Bang, Star, Note }
+    enum PK { Heart, Zed, Dust, Sweat, Bang, Star, Note, Confetti, Steam, Sparkle }
 
     class Particle
     {
         public PK K;
         public double X, Y, VX, VY, Age, Life, Phase;
         public bool Rel;   // true：坐标相对脚底（跟着宠物走）
+        public Color Col;
     }
 
     // ------------------------------------------------------------------ 逐像素透明的绘图表面
@@ -1177,16 +1476,26 @@ namespace ClawdPet
     class PetForm : Form
     {
         // Think = 掏出笔记本敲键盘；PackUp = 思考结束后合上笔记本收好
-        enum St { Fall, Land, Idle, Walk, Jump, Sit, Sleep, Wave, Think, Happy, Drag, Dizzy, Look, Dance, Annoyed, PackUp }
+        enum St { Fall, Land, Idle, Walk, Jump, Sit, Sleep, Wave, Think, Happy, Drag, Dizzy, Look, Dance, Annoyed, PackUp, Coffee, Stretch, ChaseBall, Celebrate }
 
         // Claude Code 的转圈图标
         static readonly string[] Spinner = { "·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢" };
+        static readonly Color[] ConfettiColors = {
+            Color.FromArgb(255, 110, 128), Color.FromArgb(255, 206, 84), Color.FromArgb(100, 212, 168),
+            Color.FromArgb(98, 174, 255), Color.FromArgb(192, 146, 255), Color.FromArgb(255, 152, 92)
+        };
 
         readonly PetContext ctx;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly Surface surf = new Surface();
         readonly List<Particle> parts = new List<Particle>();
         readonly List<double[]> dragHist = new List<double[]>();
+
+        public PetSkin? CustomSkin;
+        public PetAccessory? CustomAccessory;
+        public SkinPalette CurrentSkin { get { return Skins.Get(CustomSkin.HasValue ? CustomSkin.Value : ctx.Settings.Skin); } }
+        public PetAccessory CurrentAccessory { get { return CustomAccessory.HasValue ? CustomAccessory.Value : ctx.Settings.Accessory; } }
+        public bool IsPrimaryPet { get { return ctx.IsPrimary(this); } }
 
         // 位置 = 脚底中心（屏幕物理像素），速度单位 px/s
         double fx, fy, vx, vy, jumpVX, jumpVY;
@@ -1367,9 +1676,9 @@ namespace ClawdPet
                 if (st == St.Land) { vx = 0; dizzyOnLand = false; }
                 greetText = null;
             }
-            // 思考被打断：转圈气泡也收起来
+            // 思考被打断：立即收起转圈气泡，避免残留
             if (st == St.Think && s != St.Think && bubble != null && bubble.Thinking)
-                bubble.Life = Math.Min(bubble.Life, bubble.Age + 0.3);
+                bubble = null;
             if (s == St.Think && st != St.Think) laptopSide = ChooseLaptopSide();
             st = s;
             // Debug captures include brief transitions such as the confirmation hop.
@@ -1377,8 +1686,10 @@ namespace ClawdPet
             stT = 0;
             stDur = dur;
             edgeChoice = 0;
-            if (s != St.Walk) running = false;
+            if (s != St.Walk && s != St.ChaseBall) running = false;
         }
+
+        public void InvalidateRender() { lastSig = null; }
 
         void UpdateScreen()
         {
@@ -1444,7 +1755,9 @@ namespace ClawdPet
                 petAccum = 0;
                 SetState(St.Happy, 1.8);
                 SpawnHearts(3);
-                Say(Pick(Lines.Pet));
+                SoundFx.PlayHappy(ctx.Settings);
+                if (ctx.Stats.RecordPet()) CelebrateLevelUp();
+                else Say(Pick(Lines.Pet));
             }
             else if (st == St.Walk && !running && double.IsNaN(targetX))
                 SetState(St.Idle, 1.5 + ctx.Rng.NextDouble());   // 鼠标放上来就停下，方便点击
@@ -1452,12 +1765,12 @@ namespace ClawdPet
 
         /// <summary>
         /// 只有鼠标在 Clawd 身上时窗口才接收鼠标；其余时候（气泡、特效、阴影）设为
-        /// WS_EX_TRANSPARENT 穿透，不挡住下面窗口的点击。
+        /// WS_EX_TRANSPARENT 穿透，不挡住下面窗口的点击。开启勿扰穿透模式时始终穿透。
         /// </summary>
         void UpdateClickThrough(Rectangle r)
         {
             r.Inflate(2 * ps, 2 * ps);
-            bool want = !mouseDown && !dragging && cursorOk && !r.Contains(cursor);
+            bool want = ctx.Settings.GhostMode || (!mouseDown && !dragging && cursorOk && !r.Contains(cursor));
             if (want == clickThrough || !IsHandleCreated) return;
             clickThrough = want;
             int ex = Native.GetWindowLong(Handle, Native.GWL_EXSTYLE);
@@ -1468,7 +1781,7 @@ namespace ClawdPet
         bool CanReact()
         {
             return st == St.Idle || st == St.Walk || st == St.Sit || st == St.Look || st == St.Wave
-                || st == St.Think || st == St.Dance;
+                || st == St.Think || st == St.Dance || st == St.Coffee || st == St.Stretch;
         }
 
         void UpdateBlink()
@@ -1677,27 +1990,40 @@ namespace ClawdPet
                     if (st == St.Sleep && now >= nextFx) { SpawnZ(); nextFx = now + 1.2; }
                     return;
                 }
-                if (activity.Source == CodexHooks.Source && activity.Kind == "waiting" && claudeReaction != activity.Ticks)
+                if ((activity.Source == CodexHooks.Source || activity.Source == AntigravityHooks.Source) && activity.Kind == "waiting" && claudeReaction != activity.Ticks)
                 {
                     claudeReaction = activity.Ticks;
                     claudePose = false;
+                    SoundFx.PlayAlert(ctx.Settings);
                     StartHop(); // One hop per request; then remain attentive after landing.
                     return;
                 }
-                if (activity.Source == CodexHooks.Source && activity.Kind == "done")
+                if ((activity.Source == CodexHooks.Source || activity.Source == AntigravityHooks.Source) && activity.Kind == "done")
                 {
                     if (claudeReaction != activity.Ticks || !claudePose || st != St.Dance)
                     {
+                        bool firstDone = claudeReaction != activity.Ticks;
                         claudeReaction = activity.Ticks;
                         SetState(St.Dance, double.MaxValue);
                         nextFx = now;
                         claudePose = true;
+                        if (firstDone)
+                        {
+                            SpawnConfetti(14);
+                            SoundFx.PlaySuccess(ctx.Settings);
+                            if (ctx.Stats.RecordAiDone()) CelebrateLevelUp();
+                        }
                     }
                     if (now >= nextFx) { SpawnNote(); nextFx = now + 0.5; }
                     return;
                 }
                 if (activity.Active)
                 {
+                    if (activity.Kind == "waiting" && claudeReaction != activity.Ticks)
+                    {
+                        claudeReaction = activity.Ticks;
+                        SoundFx.PlayAlert(ctx.Settings);
+                    }
                     St desired = activity.Thinking ? St.Think : St.Look;
                     if (st != desired) SetState(desired, double.MaxValue);
                     else if (!claudePose) stDur = double.MaxValue;   // 正在敲键盘/张望：接着做，交给 AI 状态控制何时结束
@@ -1707,8 +2033,15 @@ namespace ClawdPet
                 if (claudeReaction != activity.Ticks)
                 {
                     claudeReaction = activity.Ticks;
-                    if (activity.Kind == "done") { SetState(St.Happy, 1.8); SpawnHearts(3); }
-                    else if (activity.Kind == "error") { SetState(St.Look, 2); SpawnMark(PK.Bang); }
+                    if (activity.Kind == "done")
+                    {
+                        SetState(St.Happy, 1.8);
+                        SpawnHearts(3);
+                        SpawnConfetti(12);
+                        SoundFx.PlaySuccess(ctx.Settings);
+                        if (ctx.Stats.RecordAiDone()) CelebrateLevelUp();
+                    }
+                    else if (activity.Kind == "error") { SetState(St.Look, 2); SpawnMark(PK.Bang); SoundFx.PlayAlert(ctx.Settings); }
                     else SetState(St.Wave, 1.8);
                     claudePose = false;
                 }
@@ -1750,6 +2083,20 @@ namespace ClawdPet
                 case St.Dance:
                     if (now >= nextFx) { SpawnNote(); nextFx = now + 0.5; }
                     if (stT >= stDur) SetState(St.Idle, 1.5);
+                    break;
+                case St.Coffee:
+                    if (now >= nextFx) { SpawnSteam(); nextFx = now + 0.45; }
+                    if (stT >= stDur) SetState(St.Idle, 1.2 + ctx.Rng.NextDouble());
+                    break;
+                case St.Stretch:
+                    if (stT >= stDur) SetState(St.Idle, 1.0 + ctx.Rng.NextDouble());
+                    break;
+                case St.Celebrate:
+                    if (now >= nextFx) { SpawnSparkles(2); nextFx = now + 0.35; }
+                    if (stT >= stDur) SetState(St.Idle, 1.2);
+                    break;
+                case St.ChaseBall:
+                    UpdateChaseBall(dt);
                     break;
                 case St.Think:
                     if (stT >= stDur) StartPackUp(true);
@@ -1845,17 +2192,66 @@ namespace ClawdPet
             facing = dx > 0 ? 1 : -1;
         }
 
+        void UpdateChaseBall(double dt)
+        {
+            ToyBallForm ball = ctx.Ball;
+            if (ball == null || !ball.Active || ball.IsHeld)
+            {
+                SetState(St.Idle, 0.8);
+                return;
+            }
+            double dx = ball.BallX - fx;
+            double dy = Math.Abs(ball.BallY - (fy - 10 * ps));
+            facing = dx >= 0 ? 1 : -1;
+            double speed = 38 * ps;
+            int r = MoveAlong(fx + facing * speed * dt);
+            walkDist += speed * dt;
+            if (r == 2) { WalkOff(facing * speed); return; }
+            if (Math.Abs(dx) <= 15 * ps + ball.Radius && dy < 40 * ps + ball.Radius)
+            {
+                double kickDir = facing;
+                ball.Kick(kickDir * (380 + ctx.Rng.NextDouble() * 200) * ui, -(520 + ctx.Rng.NextDouble() * 180) * ui);
+                SpawnSparkles(4);
+                SetState(St.Happy, 0.9);
+                if (ctx.Stats.RecordBallKick()) CelebrateLevelUp();
+                else if (ctx.Rng.NextDouble() < 0.65) Say(Pick(Lines.BallKick));
+                return;
+            }
+            if (r == facing && wallHit)
+            {
+                SetState(St.Idle, 0.8);
+                return;
+            }
+            if (stT >= stDur) SetState(St.Idle, 1.0);
+        }
+
         void ChooseNext()
         {
             Random rng = ctx.Rng;
             targetX = double.NaN;
+            if (ctx.Ball != null && ctx.Ball.Active && !ctx.Ball.IsHeld && Math.Abs(ctx.Ball.BallX - fx) > 22 * ps && rng.NextDouble() < 0.55)
+            {
+                SetState(St.ChaseBall, 6.0);
+                running = true;
+                return;
+            }
             PetForm friend = ctx.NearestPet(this, 260 * ui);
-            if (friend != null && now - lastFriendHi > 30 && rng.NextDouble() < 0.35)
+            if (friend != null && now - lastFriendHi > 30 && rng.NextDouble() < 0.38)
             {
                 lastFriendHi = now;
                 facing = friend.FeetX >= fx ? 1 : -1;
-                SetState(St.Wave, 1.6);
-                Say(Pick(Lines.Friend));
+                if (rng.NextDouble() < 0.45 && friend.Grounded && ctx.ClaudeFor(friend) == null)
+                {
+                    EnterDance(false);
+                    friend.EnterSyncDance(facing * -1);
+                    Say(Pick(Lines.Friend));
+                    SpawnHearts(2);
+                }
+                else
+                {
+                    SetState(St.Wave, 1.6);
+                    Say(Pick(Lines.Friend));
+                }
                 return;
             }
             if (now - lastInteraction > 150 && rng.NextDouble() < 0.22) { EnterSleep(false); return; }
@@ -1864,21 +2260,33 @@ namespace ClawdPet
             double r = rng.NextDouble() * 100;
             if (ctx.Settings.Follow)
             {
-                if (r < 55) SetState(St.Idle, 2 + rng.NextDouble() * 3);
-                else if (r < 72) SetState(St.Look, 2.2);
-                else if (r < 84) SetState(St.Sit, 4 + rng.NextDouble() * 6);
-                else if (r < 92) StartHop();
+                if (r < 50) SetState(St.Idle, 2 + rng.NextDouble() * 3);
+                else if (r < 66) SetState(St.Look, 2.2);
+                else if (r < 78) SetState(St.Sit, 4 + rng.NextDouble() * 6);
+                else if (r < 85) StartHop();
+                else if (r < 92) EnterStretch(false);
                 else SetState(St.Wave, 1.4);
                 return;
             }
-            if (r < 24) SetState(St.Idle, 1.5 + rng.NextDouble() * 3.5);
-            else if (r < 60) StartWalk(2 + rng.NextDouble() * 6);
-            else if (r < 70) SetState(St.Look, 2.2);
-            else if (r < 80) SetState(St.Sit, 5 + rng.NextDouble() * 10);
-            else if (r < 87) StartHop();
-            else if (r < 91) SetState(St.Wave, 1.5);
-            else if (r < 97 && !ctx.Settings.Quiet) EnterThink(false);
+            if (r < 22) SetState(St.Idle, 1.5 + rng.NextDouble() * 3.5);
+            else if (r < 55) StartWalk(2 + rng.NextDouble() * 6);
+            else if (r < 64) SetState(St.Look, 2.2);
+            else if (r < 73) SetState(St.Sit, 5 + rng.NextDouble() * 10);
+            else if (r < 80) StartHop();
+            else if (r < 84) SetState(St.Wave, 1.5);
+            else if (r < 88) EnterStretch(false);
+            else if (r < 91) EnterCoffee(false);
+            else if (r < 96 && !ctx.Settings.Quiet) EnterThink(false);
             else EnterDance(false);
+        }
+
+        public void EnterSyncDance(int lookDir)
+        {
+            if (!Grounded || st == St.Sleep) return;
+            facing = lookDir;
+            SetState(St.Dance, 3.6);
+            nextFx = now;
+            SpawnHearts(2);
         }
 
         void StartWalk(double dur)
@@ -1893,6 +2301,7 @@ namespace ClawdPet
         {
             jumpVY = -Math.Sqrt(2 * Gravity * 13 * ps);
             jumpVX = ctx.Rng.NextDouble() < 0.5 ? 0 : facing * 70 * ui;
+            SoundFx.PlayHop(ctx.Settings);
             SetState(St.Jump, 0);
             jumpPhase = 0;
         }
@@ -1979,6 +2388,48 @@ namespace ClawdPet
             if (forced || ctx.Rng.NextDouble() < 0.5) Say(Pick(Lines.Dance), forced);
         }
 
+        void EnterCoffee(bool forced)
+        {
+            SetState(St.Coffee, 4.2);
+            nextFx = now + 0.1;
+            if (forced)
+            {
+                SoundFx.PlayCoffee(ctx.Settings);
+                if (ctx.Stats.RecordCoffee()) { CelebrateLevelUp(); return; }
+            }
+            if (forced || ctx.Rng.NextDouble() < 0.5) Say(Pick(Lines.Coffee), forced);
+        }
+
+        void EnterStretch(bool forced)
+        {
+            SetState(St.Stretch, 2.2);
+            if (forced || ctx.Rng.NextDouble() < 0.4) Say(Pick(Lines.Stretch), forced);
+        }
+
+        public void CelebrateLevelUp()
+        {
+            SetState(St.Celebrate, 3.2);
+            nextFx = now;
+            SpawnConfetti(20);
+            SpawnSparkles(5);
+            SoundFx.PlayLevelUp(ctx.Settings);
+            Say(string.Format(Pick(Lines.LevelUp), ctx.Stats.Level, ctx.Stats.Title), true);
+            if (bubble != null) bubble.Life = 5.5;
+        }
+
+        public void ShowToast(string text, Color accent, bool celebrate)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            bubble = new Bubble { Text = text, Life = 5.5, AccentColor = accent };
+            if (celebrate && Grounded)
+            {
+                SetState(St.Celebrate, 2.8);
+                nextFx = now;
+                SpawnConfetti(18);
+                SpawnSparkles(4);
+            }
+        }
+
         void EnterDizzy()
         {
             SetState(St.Dizzy, 2.4);
@@ -2001,6 +2452,7 @@ namespace ClawdPet
             int h = DateTime.Now.Hour;
             if ((h >= 23 || h < 5) && ctx.Rng.NextDouble() < 0.3) { Say("夜深了，早点休息吧～"); return; }
             if (ctx.Rng.NextDouble() < 0.18) { EnterThink(false); return; }
+            if (ctx.Stats.Level >= 4 && ctx.Rng.NextDouble() < 0.18) { Say(Pick(Lines.WarmAffection)); return; }
             Say(Pick(Lines.Chatter));
             if (st != St.Walk && ctx.Rng.NextDouble() < 0.4) SetState(St.Wave, 1.2);
         }
@@ -2068,7 +2520,9 @@ namespace ClawdPet
             }
             SetState(St.Happy, 1.1);
             SpawnHearts(clickCombo == 1 ? 2 : 1);
-            if (clickCombo == 1 && ctx.Rng.NextDouble() < 0.6) Say(Pick(Lines.Click));
+            SoundFx.PlayHappy(ctx.Settings);
+            if (ctx.Stats.RecordClick()) CelebrateLevelUp();
+            else if (clickCombo == 1 && ctx.Rng.NextDouble() < 0.6) Say(Pick(Lines.Click));
         }
 
         void StartDrag()
@@ -2119,6 +2573,7 @@ namespace ClawdPet
             if (shakeCount >= 4) dizzyOnLand = true;
             shakeCount = 0;
             thrown = Math.Sqrt(vx * vx + vy * vy) > 800 * ui;
+            if (thrown) ctx.Stats.RecordThrow();
             UpdateScreen();
             if (fy > Floor) fy = Floor;
             StartFall();
@@ -2127,6 +2582,7 @@ namespace ClawdPet
         void ShowMenu(Point c)
         {
             if (dragging) return;
+            menu.Renderer = ctx.MenuRenderer;
             ctx.BuildMenu(menu, this);
             PetContext.FitMenuFont(menu, c);
             ctx.NoteMenuOpening();               // 记下用户原来在用的窗口，菜单关掉后把焦点还回去
@@ -2147,7 +2603,36 @@ namespace ClawdPet
             lastInteraction = now;
             SetState(St.Happy, 1.6);
             SpawnHearts(3);
-            Say(Pick(Lines.Pet), true);
+            SoundFx.PlayHappy(ctx.Settings);
+            if (ctx.Stats.RecordPet()) CelebrateLevelUp();
+            else Say(Pick(Lines.Pet), true);
+        }
+
+        public void CmdCoffee()
+        {
+            if (!Grounded) return;
+            lastInteraction = now;
+            if (st == St.Sleep) SetState(St.Idle, 0.2);
+            EnterCoffee(true);
+        }
+
+        public void CmdStretch()
+        {
+            if (!Grounded) return;
+            lastInteraction = now;
+            if (st == St.Sleep) SetState(St.Idle, 0.2);
+            EnterStretch(true);
+        }
+
+        public void CmdCelebrate()
+        {
+            if (!Grounded) return;
+            lastInteraction = now;
+            SetState(St.Celebrate, 2.8);
+            nextFx = now;
+            SpawnConfetti(18);
+            SpawnSparkles(4);
+            SoundFx.PlaySuccess(ctx.Settings);
         }
 
         public void CmdSay()
@@ -2337,6 +2822,57 @@ namespace ClawdPet
             parts.Add(q);
         }
 
+        void SpawnConfetti(int n)
+        {
+            Random rng = ctx.Rng;
+            for (int i = 0; i < n; i++)
+            {
+                Particle q = new Particle();
+                q.K = PK.Confetti;
+                q.X = fx + (rng.NextDouble() - 0.5) * 16 * ps;
+                q.Y = fy - (20 + rng.NextDouble() * 8) * ps;
+                double ang = -Math.PI * (0.2 + rng.NextDouble() * 0.6);
+                double spd = (110 + rng.NextDouble() * 140) * ui;
+                q.VX = Math.Cos(ang) * spd;
+                q.VY = Math.Sin(ang) * spd;
+                q.Life = 1.5 + rng.NextDouble() * 0.7;
+                q.Phase = rng.NextDouble() * 6.28;
+                q.Col = ConfettiColors[rng.Next(ConfettiColors.Length)];
+                parts.Add(q);
+            }
+        }
+
+        void SpawnSteam()
+        {
+            Particle q = new Particle();
+            q.K = PK.Steam;
+            q.X = fx + 15 * ps + (ctx.Rng.NextDouble() - 0.5) * 4 * ps;
+            q.Y = fy - 15 * ps;
+            q.VX = (ctx.Rng.NextDouble() - 0.5) * 10 * ui;
+            q.VY = -(24 + ctx.Rng.NextDouble() * 14) * ui;
+            q.Life = 1.1;
+            q.Phase = ctx.Rng.NextDouble() * 6.28;
+            parts.Add(q);
+        }
+
+        void SpawnSparkles(int n)
+        {
+            Random rng = ctx.Rng;
+            for (int i = 0; i < n; i++)
+            {
+                Particle q = new Particle();
+                q.K = PK.Sparkle;
+                q.X = fx + (rng.NextDouble() - 0.5) * 28 * ps;
+                q.Y = fy - (8 + rng.NextDouble() * 20) * ps;
+                q.VX = (rng.NextDouble() - 0.5) * 18 * ui;
+                q.VY = -(18 + rng.NextDouble() * 22) * ui;
+                q.Life = 0.8 + rng.NextDouble() * 0.4;
+                q.Phase = rng.NextDouble() * 6.28;
+                q.Col = i % 2 == 0 ? Color.FromArgb(255, 224, 96) : Color.FromArgb(164, 226, 255);
+                parts.Add(q);
+            }
+        }
+
         void UpdateParticles(double dt)
         {
             for (int i = parts.Count - 1; i >= 0; i--)
@@ -2353,8 +2889,15 @@ namespace ClawdPet
                 }
                 q.X += q.VX * dt;
                 q.Y += q.VY * dt;
-                if (q.K == PK.Heart || q.K == PK.Note || q.K == PK.Zed) q.X += Math.Sin(q.Age * 5 + q.Phase) * 12 * ui * dt;
+                if (q.K == PK.Heart || q.K == PK.Note || q.K == PK.Zed || q.K == PK.Steam)
+                    q.X += Math.Sin(q.Age * 5 + q.Phase) * 12 * ui * dt;
                 if (q.K == PK.Dust) q.VX *= Math.Exp(-6 * dt);
+                if (q.K == PK.Confetti)
+                {
+                    q.VY += 260 * ui * dt;
+                    q.VX *= Math.Exp(-1.6 * dt);
+                    q.X += Math.Sin(q.Age * 8 + q.Phase) * 24 * ui * dt;
+                }
             }
         }
 
@@ -2376,10 +2919,19 @@ namespace ClawdPet
                     break;
                 case PK.Note: Art.Glyph(g, Art.NotePat, x, y, big, A(a, 190, 168, 255), A(a, 52, 38, 110)); break;
                 case PK.Star: Art.Glyph(g, Art.StarPat, x, y, small, A(a, 255, 222, 92), A(a, 110, 82, 0)); break;
+                case PK.Sparkle: Art.Glyph(g, Art.SparklePat, x, y, small, A(a, q.Col.R, q.Col.G, q.Col.B), A(a * 2 / 3, 60, 50, 40)); break;
                 case PK.Sweat: Art.Glyph(g, Art.DropPat, x, y, small, A(a, 140, 210, 255), A(a, 30, 80, 120)); break;
                 case PK.Bang: Art.Glyph(g, Art.BangPat, x, y, big, A(a, 255, 210, 63), A(a, 100, 60, 0)); break;
                 case PK.Dust:
                     using (SolidBrush b = new SolidBrush(A(a * 3 / 4, 205, 196, 186))) g.FillRectangle(b, x, y, ps, ps);
+                    break;
+                case PK.Steam:
+                    using (SolidBrush b = new SolidBrush(A(a * 2 / 3, 246, 242, 236))) g.FillRectangle(b, x, y, Math.Max(2, ps), Math.Max(2, ps));
+                    break;
+                case PK.Confetti:
+                    int cw = ((int)(q.Age * 10 + q.Phase)) % 2 == 0 ? Math.Max(2, ps + 1) : Math.Max(2, ps - 1);
+                    int ch = Math.Max(2, ps);
+                    using (SolidBrush b = new SolidBrush(A(a, q.Col.R, q.Col.G, q.Col.B))) g.FillRectangle(b, x, y, cw, ch);
                     break;
             }
         }
@@ -2410,6 +2962,7 @@ namespace ClawdPet
                         break;
                     }
                 case St.Walk:
+                case St.ChaseBall:
                     {
                         int ph = (int)(walkDist / ((running ? 4 : 3) * ps)) % 4;
                         if (ph == 1) { p.Lift[0] = 2; p.Lift[2] = 2; }
@@ -2506,6 +3059,30 @@ namespace ClawdPet
                     p.Eyes = EyeStyle.Squint;
                     p.ArmL = p.ArmR = ArmStyle.Down;
                     break;
+                case St.Coffee:
+                    p.HoldingCoffee = true;
+                    p.ArmR = ArmStyle.Out;
+                    p.Eyes = ((int)(t / 0.8)) % 2 == 0 ? EyeStyle.Happy : EyeStyle.Open;
+                    p.Blush = true;
+                    break;
+                case St.Stretch:
+                    p.BodyW = 22;
+                    p.BodyH = 19;
+                    p.LegLen = 5;
+                    p.ArmL = p.ArmR = ArmStyle.Up;
+                    p.Eyes = EyeStyle.Closed;
+                    break;
+                case St.Celebrate:
+                    {
+                        int beat = (int)(t / 0.18);
+                        bool up = beat % 2 == 0;
+                        p.ArmL = p.ArmR = ArmStyle.Up;
+                        p.Eyes = EyeStyle.Happy;
+                        p.Blush = true;
+                        if (up) { p.LegLen = 5; p.BodyW = 22; p.BodyH = 17; p.Lift[0] = p.Lift[3] = 1; }
+                        else { p.LegLen = 3; p.BodyW = 26; p.BodyH = 14; }
+                        break;
+                    }
             }
             if (breathe && Math.Sin(now * 2.3 + seed) > 0.55) p.BodyH -= 1;
 
@@ -2528,8 +3105,15 @@ namespace ClawdPet
         void Render()
         {
             Pose pose = BuildPose();
+            SkinPalette skin = CurrentSkin;
+            PetAccessory acc = CurrentAccessory;
+            UiPalette pal = ThemeHelper.GetPalette(ctx.Settings.Theme);
             int ix = (int)Math.Round(fx), iy = (int)Math.Round(fy);
             Rectangle box = new Rectangle(ix + Art.BoxLeft * ps, iy + Art.BoxTop * ps, Art.BoxW * ps, Art.BoxH * ps);
+            if (pose.HoldingCoffee)
+            {
+                box = Rectangle.Union(box, new Rectangle(ix + 12 * ps, iy - 22 * ps, 14 * ps, 18 * ps));
+            }
             if (pose.Frame >= 0)
             {
                 // 笔记本会伸到身体外面：窗口要包住整帧
@@ -2543,23 +3127,54 @@ namespace ClawdPet
             Bubble visibleBubble = bubble;
             ClaudeActivity activity = ctx.ClaudeFor(this);
             if (activity != null && !ctx.Settings.Quiet)
-                visibleBubble = new Bubble { Text = activity.Text, Thinking = activity.Thinking, Age = 1, Life = 100 };
+            {
+                string displayText = activity.Text;
+                if (activity.Thinking && activity.StartTicks > 0)
+                {
+                    int sec = (int)Math.Max(0, (DateTime.UtcNow.Ticks - activity.StartTicks) / TimeSpan.TicksPerSecond);
+                    if (sec >= 5) displayText = displayText + " · " + (sec / 60) + ":" + (sec % 60).ToString("00");
+                }
+                visibleBubble = new Bubble
+                {
+                    Text = displayText,
+                    Thinking = activity.Thinking,
+                    Age = 1,
+                    Life = 100,
+                    AccentColor = ThemeHelper.BrandColor(activity.Brand ?? activity.Source)
+                };
+            }
+            else if (visibleBubble == null && !ctx.Settings.Quiet && ctx.Pomodoro.IsActive && IsPrimaryPet)
+            {
+                visibleBubble = new Bubble
+                {
+                    Text = ctx.Pomodoro.LabelText(),
+                    Age = 1,
+                    Life = 100,
+                    AccentColor = ThemeHelper.BrandColor("pomodoro"),
+                    Progress = (float)ctx.Pomodoro.Progress
+                };
+            }
             if (visibleBubble != null)
             {
                 string glyph = visibleBubble.Thinking ? Spinner[(int)(now / 0.12) % Spinner.Length] : null;
-                // 气泡锚点 = 头顶；按实际姿势取高度（不低于 21，免得呼吸时气泡上下抖），
-                // 头顶有“！”/星星时再抬高一截
-                int headRows = Math.Max(visibleBubble.High ? 30 : 21, pose.LegLen + pose.BodyH + 1);
-                bubbleLayout = BubbleArt.Layout(visibleBubble.Text, glyph, (float)ui, ix, iy - headRows * ps, iy, mon);
+                int accBoost = acc == PetAccessory.SantaHat || acc == PetAccessory.Crown || acc == PetAccessory.Sprout ? 8
+                    : acc == PetAccessory.Beret || acc == PetAccessory.Ribbon ? 6
+                    : acc == PetAccessory.Headphones ? 3 : 0;
+                int headRows = Math.Max(visibleBubble.High ? 30 : 21, pose.LegLen + pose.BodyH + 1) + accBoost;
+                float lift = visibleBubble.LiftOffset * (float)ui;
+                bubbleLayout = BubbleArt.Layout(visibleBubble.Text, glyph, (float)ui, ix, iy - headRows * ps + lift, iy, mon,
+                    visibleBubble.AccentColor, visibleBubble.Progress, pal);
                 bubbleLayout.Alpha = visibleBubble.Alpha;
                 box = Rectangle.Union(box, bubbleLayout.Bounds);
                 Rectangle bb = bubbleLayout.Bounds;
-                bubbleSig = visibleBubble.Text + "|" + glyph + "|" + (int)(bubbleLayout.Alpha * 40) + "|" + (bb.X - ix) + ","
-                    + (bb.Y - iy) + "," + bb.Width + "," + bb.Height + "," + ((int)bubbleLayout.TailX - ix);
+                bubbleSig = visibleBubble.Text + "|" + glyph + "|" + (int)(bubbleLayout.Alpha * 40) + "|" + (int)Math.Round(lift) + "|"
+                    + visibleBubble.AccentColor.ToArgb() + "|" + (int)(visibleBubble.Progress * 100) + "|" + (pal.IsDark ? 1 : 0) + "|"
+                    + (bb.X - ix) + "," + (bb.Y - iy) + "," + bb.Width + "," + bb.Height + "," + ((int)bubbleLayout.TailX - ix);
             }
             box.Inflate(2, 2);
             bool shadow = Grounded;
-            string sig = pose.Key() + "|" + ps + "|" + (box.X - ix) + "," + (box.Y - iy) + "," + box.Width + "," + box.Height
+            string sig = pose.Key() + "|" + ps + "|" + (int)skin.Id + "|" + (int)acc + "|" + ctx.Settings.OpacityPercent
+                + "|" + (box.X - ix) + "," + (box.Y - iy) + "," + box.Width + "," + box.Height
                 + "|" + (shadow ? 1 : 0) + "|" + bubbleSig;
 
             if (parts.Count == 0 && sig == lastSig)
@@ -2592,7 +3207,7 @@ namespace ClawdPet
                 g.ResetClip();
                 g.SmoothingMode = SmoothingMode.None;
             }
-            Art.DrawSprite(g, ix, iy, ps, pose);
+            Art.DrawSprite(g, ix, iy, ps, pose, skin, acc);
             if (bubbleLayout != null) BubbleArt.Draw(g, bubbleLayout);
             foreach (Particle q in parts) DrawParticle(g, q, ix, iy);   // 爱心等飘在气泡前面
             g.Flush(FlushIntention.Sync);
@@ -2611,7 +3226,7 @@ namespace ClawdPet
                 Native.SIZE size = new Native.SIZE(box.Width, box.Height);
                 Native.BLENDFUNCTION bf = new Native.BLENDFUNCTION();
                 bf.BlendOp = 0;            // AC_SRC_OVER
-                bf.SourceConstantAlpha = 255;
+                bf.SourceConstantAlpha = (byte)Math.Max(80, Math.Min(255, ctx.Settings.OpacityPercent * 255 / 100));
                 bf.AlphaFormat = 1;        // AC_SRC_ALPHA（预乘 alpha）
                 bool ok = Native.UpdateLayeredWindow(Handle, screen, ref dst, ref size, surf.DC, ref src, 0, ref bf, Native.ULW_ALPHA);
                 if (DumpDir != null) Dump(box, ok ? 0 : Marshal.GetLastWin32Error());
@@ -2648,12 +3263,17 @@ namespace ClawdPet
         public static readonly Font MenuFont = MakeMenuFont();
 
         public readonly PetSettings Settings = PetSettings.Load();
+        public readonly PetStats Stats = new PetStats();
+        public readonly PomodoroTimer Pomodoro = new PomodoroTimer();
         public readonly List<PetForm> Pets = new List<PetForm>();
         public readonly WindowScanner Scanner = new WindowScanner();
         public readonly Random Rng = new Random();
         public readonly ClaudeLink Claude = new ClaudeLink();
         public readonly uint Pid = (uint)Process.GetCurrentProcess().Id;
-        const double RemindEvery = 45 * 60;      // 连续使用多久提醒一次（秒）
+        public ToyBallForm Ball;
+        public DashboardForm Dashboard;
+        public ModernMenuRenderer MenuRenderer;
+        double RemindEvery { get { return Math.Max(5, Settings.RemindMinutes) * 60.0; } }
         const double BreakIdle = 5 * 60;         // 离开键盘鼠标这么久算休息过了
 
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -2665,38 +3285,91 @@ namespace ClawdPet
         readonly SessionSwitchEventHandler onSession;
         EventWaitHandle summon;
         IntPtr trayHicon;
-        double last, lastSlow, activeSec, nextRemind = RemindEvery;
+        double last, lastSlow, activeSec, nextRemind = 45 * 60;
         double lastClaude = -1;
         DateTime lastWall = DateTime.MinValue;
         int slowCount;
         bool exiting, locked;
 
+        public bool IsExiting { get { return exiting; } }
         public double Now { get { return clock.Elapsed.TotalSeconds; } }
+
+        public static string SafeTrayText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "Clawd 桌宠";
+            if (text.Length <= 63) return text;
+            return text.Substring(0, 62) + "…";
+        }
+
+        public static void DisposeMenuItems(ToolStripItemCollection items)
+        {
+            while (items.Count > 0)
+            {
+                ToolStripItem item = items[0];
+                ToolStripDropDownItem drop = item as ToolStripDropDownItem;
+                if (drop != null && drop.HasDropDownItems)
+                    DisposeMenuItems(drop.DropDownItems);
+                items.RemoveAt(0);
+                item.Dispose();
+            }
+        }
+
+        public bool IsPrimary(PetForm pet)
+        {
+            return Pets.Find(delegate(PetForm p) { return !p.IsDisposed && !p.IsLeaving; }) == pet;
+        }
+
+        public PetForm PrimaryPet
+        {
+            get { return Pets.Find(delegate(PetForm p) { return !p.IsDisposed && !p.IsLeaving; }); }
+        }
 
         public ClaudeActivity ClaudeFor(PetForm pet)
         {
             if (!Settings.ClaudeEnabled || Claude.Current == null) return null;
-            return Pets.Find(delegate(PetForm p) { return !p.IsDisposed && !p.IsLeaving; }) == pet ? Claude.Current : null;
+            return IsPrimary(pet) ? Claude.Current : null;
+        }
+
+        public void RefreshTheme()
+        {
+            MenuRenderer = new ModernMenuRenderer(ThemeHelper.GetPalette(Settings.Theme));
+            trayMenu.Renderer = MenuRenderer;
+            NotifyAppearanceChanged();
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.ApplyTheme();
+        }
+
+        public void NotifyAppearanceChanged()
+        {
+            foreach (PetForm p in Pets) if (!p.IsDisposed) p.InvalidateRender();
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshPreview();
         }
 
         public PetContext()
         {
+            Stats.Load();
+            Pomodoro.DefaultFocusMinutes = Settings.PomodoroFocusMin;
+            Pomodoro.DefaultBreakMinutes = Settings.PomodoroBreakMin;
+            nextRemind = RemindEvery;
+            MenuRenderer = new ModernMenuRenderer(ThemeHelper.GetPalette(Settings.Theme));
+
             try { summon = new EventWaitHandle(false, EventResetMode.AutoReset, SummonEventName); }
             catch (Exception ex) { Log.Error(ex); }
 
             int s = Math.Max(16, SystemInformation.SmallIconSize.Width);
             using (Bitmap b = IconMaker.Render(s)) trayHicon = b.GetHicon();
             tray.Icon = Icon.FromHandle(trayHicon);
-            tray.Text = "Clawd 桌宠";
+            tray.Text = SafeTrayText("Clawd 桌宠 v" + Program.Version);
             trayMenu.Font = MenuFont;
+            trayMenu.Renderer = MenuRenderer;
             trayMenu.Opening += delegate(object o, CancelEventArgs e)
             {
-                BuildMenu(trayMenu, ActiveCount() > 0 ? Pets.Find(delegate(PetForm p) { return !p.IsLeaving; }) : null);
+                trayMenu.Renderer = MenuRenderer;
+                BuildMenu(trayMenu, PrimaryPet);
                 FitMenuFont(trayMenu, Cursor.Position);
                 e.Cancel = false;
             };
             tray.ContextMenuStrip = trayMenu;
-            tray.DoubleClick += delegate { Post(RecallAll); };
+            tray.DoubleClick += delegate { Post(OpenDashboard); };
             tray.Visible = true;
 
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
@@ -2716,6 +3389,97 @@ namespace ClawdPet
             timer.Interval = 15;
             timer.Tick += OnTick;
             timer.Start();
+        }
+
+        public void OpenDashboard()
+        {
+            if (exiting) return;
+            if (Dashboard == null || Dashboard.IsDisposed)
+            {
+                Dashboard = new DashboardForm(this);
+                Dashboard.FormClosed += delegate { Dashboard = null; };
+                Dashboard.Show();
+            }
+            else
+            {
+                if (Dashboard.WindowState == FormWindowState.Minimized) Dashboard.WindowState = FormWindowState.Normal;
+                Dashboard.Activate();
+                Dashboard.RefreshData();
+            }
+        }
+
+        public void ToggleBall()
+        {
+            if (exiting) return;
+            if (Ball != null && Ball.Active)
+            {
+                Ball.Dismiss();
+                return;
+            }
+            if (Ball == null || Ball.IsDisposed) Ball = new ToyBallForm(this);
+            PetForm p = PrimaryPet;
+            if (p != null) Ball.DropNear(p.FeetX + 80, Math.Max(80, p.FeetY - 120));
+            else
+            {
+                Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                Ball.DropNear(wa.Left + wa.Width * 0.5, wa.Top + wa.Height * 0.3);
+            }
+        }
+
+        public void StartPomodoroFocus(int minutes)
+        {
+            Settings.PomodoroFocusMin = minutes;
+            Settings.Save();
+            Pomodoro.StartFocus(minutes);
+            PetForm p = PrimaryPet;
+            if (p != null) p.ShowToast(string.Format(Lines.PomoFocusStart[Rng.Next(Lines.PomoFocusStart.Length)], minutes),
+                ThemeHelper.BrandColor("pomodoro"), false);
+            SoundFx.PlayHappy(Settings);
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
+        }
+
+        public void StartPomodoroBreak(int minutes)
+        {
+            Settings.PomodoroBreakMin = minutes;
+            Settings.Save();
+            Pomodoro.StartBreak(minutes);
+            PetForm p = PrimaryPet;
+            if (p != null) p.ShowToast("短休 " + minutes + " 分钟开始，放松一下～", ThemeHelper.BrandColor("pomodoro"), false);
+            SoundFx.PlayCoffee(Settings);
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
+        }
+
+        public void TogglePomodoroPause()
+        {
+            Pomodoro.TogglePause();
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
+        }
+
+        public void ResetPomodoro()
+        {
+            Pomodoro.Reset();
+            if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
+        }
+
+        public void SimulateAi(string kind)
+        {
+            long ticks = DateTime.UtcNow.Ticks;
+            if (kind == "thinking")
+            {
+                Claude.Accept(new ClaudeEvent { Source = AntigravityHooks.Source, Session = AntigravityHooks.Source + ":demo-preview",
+                    Event = "PreInvocation", Ticks = ticks });
+            }
+            else if (kind == "waiting")
+            {
+                Claude.Accept(new ClaudeEvent { Source = AntigravityHooks.Source, Session = AntigravityHooks.Source + ":demo-preview",
+                    Event = "PermissionRequest", Ticks = ticks });
+            }
+            else if (kind == "done")
+            {
+                Claude.Accept(new ClaudeEvent { Source = AntigravityHooks.Source, Session = AntigravityHooks.Source + ":demo-preview",
+                    Event = "Stop", Notification = "model_stop", Ticks = ticks });
+            }
+            Claude.Select(DateTime.UtcNow);
         }
 
         static Font MakeMenuFont()
@@ -2822,7 +3586,36 @@ namespace ClawdPet
                 lastClaude = now;
                 Claude.Poll();
                 Claude.Publish(Settings.ClaudeEnabled);
-                tray.Text = Settings.ClaudeEnabled ? Claude.StatusText : "Clawd 桌宠 · AI 联动已暂停";
+                tray.Text = SafeTrayText(Settings.ClaudeEnabled ? Claude.StatusText : "Clawd 桌宠 · AI 联动已暂停");
+            }
+            if (Pomodoro.IsRunning)
+            {
+                PomoEvent pe = Pomodoro.Tick(dt);
+                if (pe != PomoEvent.None)
+                {
+                    PetForm p = PrimaryPet;
+                    if (pe == PomoEvent.FiveMinLeft)
+                    {
+                        SoundFx.PlayAlert(Settings);
+                        if (p != null) p.ShowToast(Lines.PomoFiveMin[Rng.Next(Lines.PomoFiveMin.Length)], ThemeHelper.BrandColor("pomodoro"), false);
+                    }
+                    else if (pe == PomoEvent.FocusCompleted)
+                    {
+                        SoundFx.PlaySuccess(Settings);
+                        bool lvlUp = Stats.RecordPomodoro();
+                        if (p != null)
+                        {
+                            if (lvlUp) p.CelebrateLevelUp();
+                            else p.ShowToast(Lines.PomoFocusDone[Rng.Next(Lines.PomoFocusDone.Length)], ThemeHelper.BrandColor("pomodoro"), true);
+                        }
+                    }
+                    else if (pe == PomoEvent.BreakCompleted)
+                    {
+                        SoundFx.PlayHappy(Settings);
+                        if (p != null) p.ShowToast(Lines.PomoBreakDone[Rng.Next(Lines.PomoBreakDone.Length)], ThemeHelper.BrandColor("pomodoro"), false);
+                    }
+                    if (Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
+                }
             }
             if (now - lastSlow >= 1) { double sdt = Math.Min(5, now - lastSlow); lastSlow = now; SlowTick(now, sdt); }
             if (locked) return;
@@ -2830,6 +3623,10 @@ namespace ClawdPet
             {
                 if (p.IsDisposed) continue;
                 try { p.Tick(dt, now); } catch (Exception ex) { Log.Error(ex); }
+            }
+            if (Ball != null && Ball.Active)
+            {
+                try { Ball.UpdateTick(dt, now); } catch (Exception ex) { Log.Error(ex); }
             }
         }
 
@@ -2841,6 +3638,13 @@ namespace ClawdPet
             if (++slowCount % 3 == 0 && !anyMenu && !locked && !Native.ForeignMenuOpen())
                 foreach (PetForm p in Pets) p.KeepOnTop();
             if (slowCount % 5 == 0 && !locked) foreach (PetForm p in Pets) p.EnsureOnScreen(true);
+            bool isIdle = locked || Native.IdleSeconds() >= BreakIdle;
+            if (Stats.RecordTick(dt, isIdle))
+            {
+                PetForm p = PrimaryPet;
+                if (p != null) p.CelebrateLevelUp();
+            }
+            if (slowCount % 2 == 0 && Dashboard != null && !Dashboard.IsDisposed) Dashboard.RefreshData();
             UpdateReminder(dt);
         }
 
@@ -2905,6 +3709,14 @@ namespace ClawdPet
             double x = wa.Left + wa.Width * (0.2 + 0.6 * Rng.NextDouble());
             double y = wa.Top + wa.Height * 0.15;
             PetForm p = new PetForm(this, x, y, first ? Lines.Greeting() : Lines.Summon[Rng.Next(Lines.Summon.Length)]);
+            if (!first && Settings.RandomBuddyLook)
+            {
+                // Pick a distinct skin & accessory for buddies to form a cute pixel squad.
+                int skinIdx = Rng.Next(Skins.All.Length);
+                if (skinIdx == (int)Settings.Skin) skinIdx = (skinIdx + 1) % Skins.All.Length;
+                p.CustomSkin = (PetSkin)skinIdx;
+                p.CustomAccessory = (PetAccessory)Rng.Next(Accessories.Names.Length);
+            }
             p.FormClosed += delegate { OnPetClosed(p); };
             Pets.Add(p);
             p.Show();
@@ -2941,48 +3753,99 @@ namespace ClawdPet
             exiting = true;
             timer.Stop();
             Settings.Save();
+            Stats.Save();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.SessionSwitch -= onSession;
             tray.Visible = false;
+            if (Dashboard != null && !Dashboard.IsDisposed) { Dashboard.Close(); Dashboard = null; }
+            if (Ball != null && !Ball.IsDisposed) { Ball.Close(); Ball = null; }
             foreach (PetForm p in Pets.ToArray())
             {
                 try { p.AllowClose = true; p.Close(); } catch (Exception) { }
             }
             tray.Dispose();
+            DisposeMenuItems(trayMenu.Items);
             trayMenu.Dispose();
             if (trayHicon != IntPtr.Zero) { Native.DestroyIcon(trayHicon); trayHicon = IntPtr.Zero; }
             if (summon != null) summon.Dispose();
             ExitThread();
         }
 
-        // ---- 右键菜单（宠物和托盘共用）
+        // ---- 右键菜单（宠物和托盘共用，现代 Win11 风格）
         public void BuildMenu(ContextMenuStrip m, PetForm pet)
         {
-            while (m.Items.Count > 0) m.Items[0].Dispose();
+            DisposeMenuItems(m.Items);
+            m.Renderer = MenuRenderer;
             PetSettings S = Settings;
+
+            ToolStripMenuItem openDash = Item(m.Items, "打开 Clawd 控制台…", OpenDashboard);
+            openDash.Font = new Font(m.Font, FontStyle.Bold);
+            m.Items.Add(new ToolStripSeparator());
+
             if (pet != null)
             {
                 Item(m.Items, "摸摸头", pet.CmdPet);
-                Item(m.Items, "说句话", pet.CmdSay);
-                Item(m.Items, "跳一下", pet.CmdJump);
-                Item(m.Items, "跳个舞", pet.CmdDance);
-                Item(m.Items, "想一想", pet.CmdThink);
-                Item(m.Items, pet.IsSleeping ? "叫醒它" : "睡一觉", pet.CmdSleep);
-                m.Items.Add(new ToolStripSeparator());
+                Item(m.Items, "喂杯咖啡", pet.CmdCoffee);
+                Item(m.Items, Ball != null && Ball.Active ? "收起小球" : "扔个球玩", ToggleBall);
+
+                ToolStripMenuItem act = new ToolStripMenuItem("更多互动");
+                Item(act.DropDownItems, "说句话", pet.CmdSay);
+                Item(act.DropDownItems, "跳一下", pet.CmdJump);
+                Item(act.DropDownItems, "跳个舞", pet.CmdDance);
+                Item(act.DropDownItems, "伸个懒腰", pet.CmdStretch);
+                Item(act.DropDownItems, "想一想", pet.CmdThink);
+                Item(act.DropDownItems, "撒礼花庆祝", pet.CmdCelebrate);
+                Item(act.DropDownItems, pet.IsSleeping ? "叫醒它" : "睡一觉", pet.CmdSleep);
+                m.Items.Add(act);
             }
-            Check(m.Items, "跟随鼠标", S.Follow, delegate(bool v) { S.Follow = v; });
-            Check(m.Items, "在窗口上行走", S.WalkOnWindows, delegate(bool v) { S.WalkOnWindows = v; });
-            Check(m.Items, "安静模式（不说话）", S.Quiet, delegate(bool v)
+
+            // Pomodoro submenu
+            ToolStripMenuItem pomo = new ToolStripMenuItem(Pomodoro.IsActive ? "番茄钟 · " + Pomodoro.LabelText() : "番茄钟");
+            Item(pomo.DropDownItems, "开始 25 分钟专注", delegate { StartPomodoroFocus(25); });
+            Item(pomo.DropDownItems, "开始 45 分钟深度专注", delegate { StartPomodoroFocus(45); });
+            Item(pomo.DropDownItems, "短休 5 分钟", delegate { StartPomodoroBreak(5); });
+            if (Pomodoro.IsActive)
             {
-                S.Quiet = v;
-                if (v) foreach (PetForm p in Pets) p.ClearBubble();
-            });
-            Check(m.Items, "休息提醒（连续用 45 分钟）", S.Reminders, delegate(bool v) { S.Reminders = v; nextRemind = activeSec + RemindEvery; });
-            Check(m.Items, "全屏时自动隐藏", S.HideFullscreen, delegate(bool v) { S.HideFullscreen = v; });
-            Check(m.Items, "AI 联动（Claude / ChatGPT）", S.ClaudeEnabled, delegate(bool v) { S.ClaudeEnabled = v; });
-            ToolStripMenuItem status = new ToolStripMenuItem(S.ClaudeEnabled ? Claude.StatusText : "AI 联动已暂停");
-            status.Enabled = false;
-            m.Items.Add(status);
+                pomo.DropDownItems.Add(new ToolStripSeparator());
+                Item(pomo.DropDownItems, Pomodoro.State == PomoState.Paused ? "继续计时" : "暂停计时", TogglePomodoroPause);
+                Item(pomo.DropDownItems, "重置计时", ResetPomodoro);
+            }
+            m.Items.Add(pomo);
+
+            // Appearance submenu
+            ToolStripMenuItem look = new ToolStripMenuItem("外观");
+            ToolStripMenuItem skinMenu = new ToolStripMenuItem("皮肤配色");
+            foreach (SkinPalette sp in Skins.All)
+            {
+                PetSkin id = sp.Id;
+                ToolStripMenuItem it = new ToolStripMenuItem(sp.Name);
+                it.Checked = S.Skin == id;
+                it.Click += delegate { S.Skin = id; S.Save(); NotifyAppearanceChanged(); };
+                skinMenu.DropDownItems.Add(it);
+            }
+            look.DropDownItems.Add(skinMenu);
+
+            ToolStripMenuItem accMenu = new ToolStripMenuItem("像素配饰");
+            for (int i = 0; i < Accessories.Names.Length; i++)
+            {
+                PetAccessory acc = (PetAccessory)i;
+                ToolStripMenuItem it = new ToolStripMenuItem(Accessories.Names[i]);
+                it.Checked = S.Accessory == acc;
+                it.Click += delegate { S.Accessory = acc; S.Save(); NotifyAppearanceChanged(); };
+                accMenu.DropDownItems.Add(it);
+            }
+            look.DropDownItems.Add(accMenu);
+
+            ToolStripMenuItem themeMenu = new ToolStripMenuItem("界面主题");
+            for (int i = 0; i <= 2; i++)
+            {
+                UiThemeMode mode = (UiThemeMode)i;
+                ToolStripMenuItem it = new ToolStripMenuItem(ThemeHelper.ThemeName(mode));
+                it.Checked = S.Theme == mode;
+                it.Click += delegate { S.Theme = mode; S.Save(); RefreshTheme(); };
+                themeMenu.DropDownItems.Add(it);
+            }
+            look.DropDownItems.Add(themeMenu);
 
             ToolStripMenuItem size = new ToolStripMenuItem("大小");
             int[] sizes = { 2, 3, 4, 6 };
@@ -2992,15 +3855,49 @@ namespace ClawdPet
                 int sz = sizes[i];
                 ToolStripMenuItem it = new ToolStripMenuItem(names[i]);
                 it.Checked = S.Size == sz;
-                it.Click += delegate { S.Size = sz; S.Save(); };
+                it.Click += delegate { S.Size = sz; S.Save(); NotifyAppearanceChanged(); };
                 size.DropDownItems.Add(it);
             }
-            m.Items.Add(size);
+            look.DropDownItems.Add(size);
+
+            ToolStripMenuItem opac = new ToolStripMenuItem("透明度");
+            int[] opacs = { 100, 85, 70, 50 };
+            for (int i = 0; i < opacs.Length; i++)
+            {
+                int op = opacs[i];
+                ToolStripMenuItem it = new ToolStripMenuItem(op + "%");
+                it.Checked = S.OpacityPercent == op;
+                it.Click += delegate { S.OpacityPercent = op; S.Save(); NotifyAppearanceChanged(); };
+                opac.DropDownItems.Add(it);
+            }
+            look.DropDownItems.Add(opac);
+            m.Items.Add(look);
             m.Items.Add(new ToolStripSeparator());
+
+            // AI status & master toggle
+            Check(m.Items, "AI 联动（Antigravity / Claude / ChatGPT）", S.ClaudeEnabled, delegate(bool v) { S.ClaudeEnabled = v; });
+            ToolStripMenuItem status = new ToolStripMenuItem(S.ClaudeEnabled ? Claude.StatusText : "AI 联动已暂停");
+            status.Enabled = false;
+            m.Items.Add(status);
+            m.Items.Add(new ToolStripSeparator());
+
+            // Behavior toggles
+            ToolStripMenuItem prefs = new ToolStripMenuItem("行为与提醒");
+            Check(prefs.DropDownItems, "跟随鼠标", S.Follow, delegate(bool v) { S.Follow = v; });
+            Check(prefs.DropDownItems, "在窗口上行走", S.WalkOnWindows, delegate(bool v) { S.WalkOnWindows = v; });
+            Check(prefs.DropDownItems, "安静模式（不说话）", S.Quiet, delegate(bool v)
+            {
+                S.Quiet = v;
+                if (v) foreach (PetForm p in Pets) p.ClearBubble();
+            });
+            Check(prefs.DropDownItems, "8-bit 音效", S.SoundEnabled, delegate(bool v) { S.SoundEnabled = v; });
+            Check(prefs.DropDownItems, "休息提醒（" + S.RemindMinutes + " 分钟）", S.Reminders, delegate(bool v) { S.Reminders = v; nextRemind = activeSec + RemindEvery; });
+            Check(prefs.DropDownItems, "全屏时自动隐藏", S.HideFullscreen, delegate(bool v) { S.HideFullscreen = v; });
+            m.Items.Add(prefs);
+            Check(m.Items, "鼠标穿透（勿扰模式）", S.GhostMode, delegate(bool v) { S.GhostMode = v; });
 
             ToolStripMenuItem spawn = Item(m.Items, "召唤小伙伴", delegate { Spawn(false); });
             spawn.Enabled = ActiveCount() < MaxPets;
-            // 正在说再见的不算数，保证至少留下一只（否则最后一只走了程序就退出了）
             if (pet != null && !pet.IsLeaving && ActiveCount() > 1)
                 Item(m.Items, "送走这只", delegate { if (!pet.IsLeaving && ActiveCount() > 1) pet.SayGoodbye(); });
             Item(m.Items, "全部叫回来", RecallAll);
@@ -3133,55 +4030,121 @@ namespace ClawdPet
             p = new Pose(); p.BodyW = 26; p.BodyH = 14; p.LegLen = 2; L.Add(P("蓄力", p));
             p = new Pose(); p.BodyW = 22; p.BodyH = 18; p.ArmL = p.ArmR = ArmStyle.Up; p.Lift[0] = p.Lift[3] = 1; L.Add(P("起跳", p));
             p = new Pose(); p.ArmL = ArmStyle.Up; p.ArmR = ArmStyle.Out; p.LegLen = 5; p.Eyes = EyeStyle.Wide; L.Add(P("下落", p));
-            p = new Pose(); p.ArmL = p.ArmR = ArmStyle.Up; p.LegLen = 6; p.LegDX = -2; p.Eyes = EyeStyle.Squint; L.Add(P("被拎起", p));
+            p = new Pose(); p.ArmL = ArmStyle.Up; p.ArmR = ArmStyle.Up; p.LegLen = 6; p.LegDX = -2; p.Eyes = EyeStyle.Squint; L.Add(P("被拎起", p));
             p = new Pose(); p.ArmR = ArmStyle.Up; p.Eyes = EyeStyle.Happy; L.Add(P("挥手", p));
             p = new Pose(); p.ArmL = p.ArmR = ArmStyle.Up; p.Eyes = EyeStyle.Happy; p.Blush = true; L.Add(P("开心", p));
             p = new Pose(); p.Eyes = EyeStyle.Dizzy; p.ArmL = p.ArmR = ArmStyle.Down; p.OffX = 1; L.Add(P("晕", p));
-            string[] typingNames = { "转身", "掏电脑", "打开", "放下", "放好", "放好了", "伸懒腰", "俯身", "敲键盘 1", "敲键盘 2", "敲键盘 3", "合上", "收起来" };
-            for (int i = 0; i < Typing.Count; i++) { p = new Pose(); p.Frame = i; L.Add(P(typingNames[i], p)); }
+            p = new Pose(); p.HoldingCoffee = true; p.ArmR = ArmStyle.Out; p.Eyes = EyeStyle.Happy; p.Blush = true; L.Add(P("喝咖啡", p));
+            p = new Pose(); p.BodyW = 22; p.BodyH = 19; p.LegLen = 5; p.ArmL = p.ArmR = ArmStyle.Up; p.Eyes = EyeStyle.Closed; L.Add(P("伸懒腰", p));
+            p = new Pose(); p.ArmL = p.ArmR = ArmStyle.Up; p.LegLen = 5; p.BodyW = 22; p.BodyH = 17; p.Eyes = EyeStyle.Happy; p.Blush = true; L.Add(P("庆祝", p));
             p = new Pose(); p.Eyes = EyeStyle.Squint; p.ArmL = p.ArmR = ArmStyle.Down; L.Add(P("生气", p));
-            p = new Pose(); p.Eyes = EyeStyle.Sleepy; L.Add(P("犯困", p));
-            p = new Pose(); p.Eyes = EyeStyle.Closed; L.Add(P("眨眼", p));
             p = new Pose(); p.ArmL = ArmStyle.Up; p.LegLen = 3; p.BodyW = 26; p.BodyH = 15; p.Eyes = EyeStyle.Happy; p.OffX = -1; L.Add(P("跳舞", p));
+            p = new Pose(); p.Frame = 8; L.Add(P("敲键盘 1", p));
+            p = new Pose(); p.Frame = 9; L.Add(P("敲键盘 2", p));
+            p = new Pose(); p.Frame = 10; L.Add(P("敲键盘 3", p));
+            p = new Pose(); p.Frame = 6; L.Add(P("敲键盘伸懒腰", p));
+            p = new Pose(); p.Frame = 2; L.Add(P("打开笔记本", p));
 
-            int ps = 4, cw = 46 * ps, ch = 34 * ps, cols = 5, rows = (L.Count + cols - 1) / cols, extra = 200;
-            using (Bitmap bmp = new Bitmap(cols * cw, rows * ch + extra, PixelFormat.Format32bppArgb))
+            int ps = 4, cw = 48 * ps, ch = 40 * ps, cols = 5;
+            int poseRows = (L.Count + cols - 1) / cols;
+            int sectionH = 176;
+            int totalH = poseRows * ch + sectionH * 2 + 230;
+            int totalW = cols * cw;
+
+            using (Bitmap bmp = new Bitmap(totalW, totalH, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                g.Clear(Color.FromArgb(250, 248, 245));
-                Font lf = Fonts.Text(15);
+                g.Clear(Color.FromArgb(250, 247, 242));
+                Font lf = Fonts.Text(14);
+                Font hFont = Fonts.Text(17);
+
                 for (int i = 0; i < L.Count; i++)
                 {
                     int cx = (i % cols) * cw, cy = (i / cols) * ch;
                     bool dark = ((i % cols) + (i / cols)) % 2 == 1;
-                    using (SolidBrush bg = new SolidBrush(dark ? Color.FromArgb(38, 38, 44) : Color.FromArgb(236, 233, 228)))
+                    using (SolidBrush bg = new SolidBrush(dark ? Color.FromArgb(34, 33, 38) : Color.FromArgb(240, 236, 229)))
                         g.FillRectangle(bg, cx, cy, cw, ch);
                     g.SmoothingMode = SmoothingMode.None;
-                    // 敲键盘的帧右边带着笔记本，往左挪一点免得出格
-                    Art.DrawSprite(g, cx + cw / 2 - (L[i].Value.Frame >= 0 ? 8 * ps : 0), cy + ch - 4 * ps, ps, L[i].Value);
+                    Art.DrawSprite(g, cx + cw / 2 - (L[i].Value.Frame >= 0 ? 5 * ps : 0), cy + ch - 5 * ps, ps, L[i].Value,
+                        Skins.Classic, PetAccessory.None);
                     g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    using (SolidBrush tb = new SolidBrush(dark ? Color.White : Color.Black))
-                        g.DrawString(L[i].Key, lf, tb, cx + 6, cy + 4);
+                    using (SolidBrush tb = new SolidBrush(dark ? Color.White : Color.FromArgb(40, 34, 30)))
+                        g.DrawString(L[i].Key, lf, tb, cx + 8, cy + 6);
                 }
-                int gy = rows * ch + 16;
-                string[][] pats = { Art.HeartPat, Art.ZedPat, Art.BangPat, Art.DropPat, Art.StarPat, Art.NotePat };
+
+                // 7 Skins showcase
+                int sy = poseRows * ch + 14;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(40, 34, 30)))
+                    g.DrawString("7 款皮肤配色", hFont, tb, 18, sy);
+                int skinCellW = totalW / Skins.All.Length;
+                for (int i = 0; i < Skins.All.Length; i++)
+                {
+                    SkinPalette sk = Skins.All[i];
+                    int sx = i * skinCellW;
+                    int boxY = sy + 32;
+                    using (SolidBrush card = new SolidBrush(sk.Id == PetSkin.Obsidian ? Color.FromArgb(236, 232, 226) : Color.White))
+                        g.FillRectangle(card, sx + 6, boxY, skinCellW - 12, 126);
+                    g.SmoothingMode = SmoothingMode.None;
+                    Art.DrawSprite(g, sx + skinCellW / 2f, boxY + 94, 3, new Pose { Eyes = EyeStyle.Happy, Blush = true }, sk, PetAccessory.None);
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    using (SolidBrush tb = new SolidBrush(Color.FromArgb(60, 52, 46)))
+                        g.DrawString(sk.Name, lf, tb, sx + 14, boxY + 100);
+                }
+
+                // 8 Accessories showcase
+                int ay = sy + sectionH;
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(40, 34, 30)))
+                    g.DrawString("8 款像素配饰", hFont, tb, 18, ay);
+                int accCellW = totalW / Accessories.Names.Length;
+                for (int i = 0; i < Accessories.Names.Length; i++)
+                {
+                    PetAccessory acc = (PetAccessory)i;
+                    int ax = i * accCellW;
+                    int boxY = ay + 32;
+                    using (SolidBrush card = new SolidBrush(Color.White))
+                        g.FillRectangle(card, ax + 4, boxY, accCellW - 8, 128);
+                    g.SmoothingMode = SmoothingMode.None;
+                    Art.DrawSprite(g, ax + accCellW / 2f, boxY + 98, 2.5f, new Pose(), Skins.Classic, acc);
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    using (SolidBrush tb = new SolidBrush(Color.FromArgb(60, 52, 46)))
+                        g.DrawString(Accessories.Names[i], lf, tb, ax + 10, boxY + 104);
+                }
+
+                // Particles, Icons & Light/Dark AI Brand Bubbles
+                int gy = ay + sectionH + 8;
+                string[][] pats = { Art.HeartPat, Art.ZedPat, Art.BangPat, Art.DropPat, Art.StarPat, Art.SparklePat, Art.NotePat };
                 Color[] fills = { Color.FromArgb(255, 92, 110), Color.FromArgb(245, 245, 245), Color.FromArgb(255, 210, 63),
-                    Color.FromArgb(140, 210, 255), Color.FromArgb(255, 222, 92), Color.FromArgb(190, 168, 255) };
+                    Color.FromArgb(140, 210, 255), Color.FromArgb(255, 222, 92), Color.FromArgb(164, 226, 255), Color.FromArgb(190, 168, 255) };
                 for (int k = 0; k < pats.Length; k++)
-                    Art.Glyph(g, pats[k], 20 + k * 50, gy, 4, fills[k], Color.FromArgb(50, 40, 40));
-                int ix = 20;
+                    Art.Glyph(g, pats[k], 24 + k * 46, gy + 12, 4, fills[k], Color.FromArgb(50, 40, 40));
+
+                int ix = 24;
                 foreach (int s in new int[] { 16, 24, 32, 48, 64 })
                 {
-                    using (Bitmap ic = IconMaker.Render(s)) g.DrawImageUnscaled(ic, ix, gy + 50);
+                    using (Bitmap ic = IconMaker.Render(s)) g.DrawImageUnscaled(ic, ix, gy + 66);
                     ix += s + 14;
                 }
+
                 Rectangle mon = new Rectangle(0, 0, bmp.Width, bmp.Height);
-                BubbleLayout b1 = BubbleArt.Layout("你好呀，我是 Clawd！今天也要好好写代码哦～", null, 1.25f, 520, gy + 170, gy + 180, mon);
-                b1.Alpha = 1;
-                BubbleArt.Draw(g, b1);
-                BubbleLayout b2 = BubbleArt.Layout("Pondering…", "✻", 1.25f, 800, gy + 170, gy + 180, mon);
-                b2.Alpha = 1;
-                BubbleArt.Draw(g, b2);
+                UiPalette lightPal = ThemeHelper.GetPalette(UiThemeMode.Light);
+                UiPalette darkPal = ThemeHelper.GetPalette(UiThemeMode.Dark);
+                BubbleLayout b1 = BubbleArt.Layout("Antigravity · Pondering… · 0:18", "✻", 1.15f, 520, gy + 82, gy + 90, mon,
+                    ThemeHelper.BrandColor("antigravity"), -1f, lightPal);
+                b1.Alpha = 1; BubbleArt.Draw(g, b1);
+
+                BubbleLayout b2 = BubbleArt.Layout("Claude · 正在写代码…", "✳", 1.15f, 790, gy + 82, gy + 90, mon,
+                    ThemeHelper.BrandColor("claude"), -1f, darkPal);
+                b2.Alpha = 1; BubbleArt.Draw(g, b2);
+
+                BubbleLayout b3 = BubbleArt.Layout("ChatGPT · 回复完成啦！", null, 1.15f, 520, gy + 152, gy + 160, mon,
+                    ThemeHelper.BrandColor("chatgpt"), -1f, darkPal);
+                b3.Alpha = 1; BubbleArt.Draw(g, b3);
+
+                BubbleLayout b4 = BubbleArt.Layout("专注 18:42", null, 1.15f, 790, gy + 152, gy + 160, mon,
+                    ThemeHelper.BrandColor("pomodoro"), 0.26f, lightPal);
+                b4.Alpha = 1; BubbleArt.Draw(g, b4);
+
                 bmp.Save(path, ImageFormat.Png);
             }
         }
