@@ -23,7 +23,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $cfgDir 'hooks.json'), $seedHooks, (New-Object Text.UTF8Encoding($false)))
 
     # 1. Install (smoothly upgrades existing clawdpet-lifecycle)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -ConfigDirectory $cfgDir -PetPath $PetPath | Out-Null
+    & $script -ConfigDirectory $cfgDir -PetPath $PetPath | Out-Null
     $mcp = Get-Content -LiteralPath (Join-Path $cfgDir 'mcp_config.json') -Raw | ConvertFrom-Json
     $hooks = Get-Content -LiteralPath (Join-Path $cfgDir 'hooks.json') -Raw | ConvertFrom-Json
     Assert ($null -ne $mcp.mcpServers.other -and $mcp.mcpServers.clawdpet.command -eq $PetPath) 'MCP merged and preserved other servers'
@@ -31,13 +31,11 @@ try {
 
     # 2. Idempotency (no new backup created)
     $baksBefore = @(Get-ChildItem -LiteralPath $cfgDir -Filter '*.bak').Count
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -ConfigDirectory $cfgDir -PetPath $PetPath | Out-Null
+    & $script -ConfigDirectory $cfgDir -PetPath $PetPath | Out-Null
     $baksAfter = @(Get-ChildItem -LiteralPath $cfgDir -Filter '*.bak').Count
     Assert ($baksAfter -eq $baksBefore) 'Install is idempotent'
 
     # 3. Real native hook invocation: must always output "{}" and strip prompts
-    $env:CLAWD_NO_AUTO_START = '1'
-    $env:CLAWD_BRIDGE_DIR = $bridgeDir
     foreach ($ev in @('PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop')) {
         $payload = '{"conversationId":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","tool_name":"edit_file","prompt":"DO_NOT_STORE","fullyIdle":true,"terminationReason":"model_stop"}'
         $info = New-Object Diagnostics.ProcessStartInfo
@@ -48,6 +46,7 @@ try {
         $info.RedirectStandardInput = $true
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
+        $info.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
         $info.EnvironmentVariables['CLAWD_NO_AUTO_START'] = '1'
         $info.EnvironmentVariables['CLAWD_BRIDGE_DIR'] = $bridgeDir
         $p = [Diagnostics.Process]::Start($info)
@@ -56,8 +55,9 @@ try {
         $w.Close()
         $out = $p.StandardOutput.ReadToEnd().Trim()
         $err = $p.StandardError.ReadToEnd().Trim()
-        [void]$p.WaitForExit(5000)
-        Assert ($p.ExitCode -eq 0 -and $out -eq '{}' -and $err -eq '') "Native hook $ev outputs {} cleanly"
+        if (-not $p.WaitForExit(5000)) { $p.Kill(); throw "Native hook $ev timed out" }
+        Assert ($p.ExitCode -eq 0 -and $out -eq '{}' -and $err -eq '') "Native hook $ev outputs {} cleanly (exit=$($p.ExitCode), out='$out', err='$err')"
+        $p.Dispose()
     }
     $events = @(Get-ChildItem -LiteralPath $bridgeDir -Filter 'event-*.json')
     Assert ($events.Count -eq 4) 'All 4 Antigravity events queued'
@@ -67,7 +67,7 @@ try {
     }
 
     # 4. Scoped removal
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -ConfigDirectory $cfgDir -Remove | Out-Null
+    & $script -ConfigDirectory $cfgDir -Remove | Out-Null
     $mcp2 = Get-Content -LiteralPath (Join-Path $cfgDir 'mcp_config.json') -Raw | ConvertFrom-Json
     $hooks2 = Get-Content -LiteralPath (Join-Path $cfgDir 'hooks.json') -Raw | ConvertFrom-Json
     Assert ($null -ne $mcp2.mcpServers.other -and $null -eq $mcp2.mcpServers.PSObject.Properties['clawdpet']) 'Scoped MCP removal preserves other entries'

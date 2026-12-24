@@ -10,6 +10,7 @@ ClaudeLink.cs
 DesktopMcp.cs
 CodexHooks.cs
 AntigravityHooks.cs
+AgentIntegrations.cs
 ThemesAndSkins.cs
 SoundFx.cs
 PetStats.cs

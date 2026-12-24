@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Text;
@@ -147,7 +149,102 @@ class FeatureTests
             Check(safe.Length <= 63 && safe.EndsWith("…"), "SafeTrayText truncates safely <= 63 chars");
             Check(PetContext.SafeTrayText("hello") == "hello", "SafeTrayText keeps short text unchanged");
 
-            Console.WriteLine("SUCCESS: " + checks + " v2 feature checks");
+            // 8. PrettyJson roundtrip
+            string sampleJson = "{\"name\":\"你好世界\",\"path\":\"C:\\\\Program Files\\\\ClawdPet.exe\",\"arr\":[1,true,null,\"a\\\"b\"],\"empty\":[]}";
+            object parsed = PrettyJson.ParseObject(sampleJson);
+            string pretty = PrettyJson.Serialize(parsed);
+            Check(pretty.Contains("你好世界") && !pretty.Contains("\\u4f60"), "PrettyJson preserves UTF-8 Chinese");
+            Check(pretty.Contains("\n  \"name\""), "PrettyJson formats with 2-space indentation");
+            object reparsed = PrettyJson.ParseObject(pretty);
+            Check(PrettyJson.Serialize(reparsed) == pretty, "PrettyJson roundtrip stable");
+
+            // 9. Native AgentIntegrations (isolated temp dirs)
+            string fakeOldExe = Path.Combine(tempDir, "old dir", "ClawdPet.exe");
+            string fakeNewExe = Path.Combine(tempDir, "new dir", "ClawdPet.exe");
+            AgentPaths pathsOld = new AgentPaths
+            {
+                PetExePath = fakeOldExe,
+                AntigravityConfigDir = Path.Combine(tempDir, "ag"),
+                CodexHomeDir = Path.Combine(tempDir, "codex"),
+                ClaudeCodeConfigDir = Path.Combine(tempDir, "cc"),
+                ClaudeDesktopConfigPath = Path.Combine(tempDir, "cd", "claude_desktop_config.json")
+            };
+            AgentPaths pathsNew = new AgentPaths
+            {
+                PetExePath = fakeNewExe,
+                AntigravityConfigDir = pathsOld.AntigravityConfigDir,
+                CodexHomeDir = pathsOld.CodexHomeDir,
+                ClaudeCodeConfigDir = pathsOld.ClaudeCodeConfigDir,
+                ClaudeDesktopConfigPath = pathsOld.ClaudeDesktopConfigPath
+            };
+
+            // Seed unrelated entries across all configs
+            Directory.CreateDirectory(pathsOld.AntigravityConfigDir);
+            File.WriteAllText(Path.Combine(pathsOld.AntigravityConfigDir, "mcp_config.json"),
+                "{\"mcpServers\":{\"keep\":{\"command\":\"keep.exe\"}}}", new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(pathsOld.AntigravityConfigDir, "hooks.json"),
+                "{\"other-hook\":{\"Stop\":[]}}", new UTF8Encoding(false));
+
+            Directory.CreateDirectory(pathsOld.ClaudeCodeConfigDir);
+            File.WriteAllText(Path.Combine(pathsOld.ClaudeCodeConfigDir, "settings.json"),
+                "{\"model\":\"keep-model\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo keep\"}]}]}}", new UTF8Encoding(false));
+
+            Directory.CreateDirectory(Path.GetDirectoryName(pathsOld.ClaudeDesktopConfigPath));
+            File.WriteAllText(pathsOld.ClaudeDesktopConfigPath,
+                "{\"mcpServers\":{\"other\":{\"command\":\"other.exe\"}}}", new UTF8Encoding(false));
+
+            Directory.CreateDirectory(pathsOld.CodexHomeDir);
+            File.WriteAllText(Path.Combine(pathsOld.CodexHomeDir, "hooks.json"),
+                "{\"description\":\"keep\",\"hooks\":{\"Stop\":[{\"matcher\":\"keep\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo keep\"}]}]}}", new UTF8Encoding(false));
+
+            // Antigravity connect -> detect connected -> detect outdated on new exe -> upgrade -> disconnect
+            Check(AgentIntegrations.ConnectAntigravity(pathsOld).Ok, "Antigravity native connect");
+            AgentStatus agSt1 = AgentIntegrations.DetectAntigravity(pathsOld);
+            Check(agSt1.State == AgentStatusKind.Connected, "Antigravity detected Connected (got " + agSt1.State + ": " + agSt1.DetailLine + ")");
+            AgentStatus agSt2 = AgentIntegrations.DetectAntigravity(pathsNew);
+            Check(agSt2.State == AgentStatusKind.NeedsUpdate, "Antigravity detected NeedsUpdate for new exe (got " + agSt2.State + ")");
+            Check(AgentIntegrations.ConnectAntigravity(pathsNew).Ok, "Antigravity smooth upgrade");
+            AgentStatus agSt3 = AgentIntegrations.DetectAntigravity(pathsNew);
+            Check(agSt3.State == AgentStatusKind.Connected, "Antigravity upgraded Connected (got " + agSt3.State + ")");
+            Check(AgentIntegrations.DisconnectAntigravity(pathsNew).Ok, "Antigravity disconnect");
+            string agMcpAfter = File.ReadAllText(Path.Combine(pathsNew.AntigravityConfigDir, "mcp_config.json"), Encoding.UTF8);
+            string agHooksAfter = File.ReadAllText(Path.Combine(pathsNew.AntigravityConfigDir, "hooks.json"), Encoding.UTF8);
+            Check(agMcpAfter.Contains("keep.exe") && !agMcpAfter.Contains("clawdpet"), "Antigravity disconnect preserves other MCP");
+            Check(agHooksAfter.Contains("other-hook") && !agHooksAfter.Contains("clawdpet-lifecycle"), "Antigravity disconnect preserves other hooks");
+
+            // Claude Code connect -> detect -> upgrade -> disconnect
+            Check(AgentIntegrations.ConnectClaudeCode(pathsOld).Ok, "Claude Code native connect");
+            Check(AgentIntegrations.DetectClaudeCode(pathsOld).State == AgentStatusKind.Connected, "Claude Code detected Connected");
+            Check(AgentIntegrations.DetectClaudeCode(pathsNew).State == AgentStatusKind.NeedsUpdate, "Claude Code detected NeedsUpdate");
+            Check(AgentIntegrations.ConnectClaudeCode(pathsNew).Ok, "Claude Code upgrade");
+            Check(AgentIntegrations.DisconnectClaudeCode(pathsNew).Ok, "Claude Code disconnect");
+            string ccAfter = File.ReadAllText(Path.Combine(pathsNew.ClaudeCodeConfigDir, "settings.json"), Encoding.UTF8);
+            Check(ccAfter.Contains("keep-model") && ccAfter.Contains("echo keep") && !ccAfter.Contains("--claude-hook"), "Claude Code disconnect preserves model and hooks");
+
+            // Claude Desktop connect -> detect -> conflict rejection -> disconnect
+            Check(AgentIntegrations.ConnectClaudeDesktop(pathsOld).Ok, "Claude Desktop native connect");
+            Check(AgentIntegrations.DetectClaudeDesktop(pathsOld).State == AgentStatusKind.Connected, "Claude Desktop detected Connected");
+            Check(AgentIntegrations.DisconnectClaudeDesktop(pathsOld).Ok, "Claude Desktop disconnect");
+            string cdAfter = File.ReadAllText(pathsOld.ClaudeDesktopConfigPath, Encoding.UTF8);
+            Check(cdAfter.Contains("other.exe") && !cdAfter.Contains("clawdpet"), "Claude Desktop disconnect preserves other MCP");
+
+            File.WriteAllText(pathsOld.ClaudeDesktopConfigPath,
+                "{\"mcpServers\":{\"clawdpet\":{\"command\":\"foreign.exe\",\"args\":[\"--other\"]}}}", new UTF8Encoding(false));
+            Check(!AgentIntegrations.ConnectClaudeDesktop(pathsOld).Ok, "Claude Desktop rejects foreign同名 clawdpet");
+
+            // Codex Hooks direct single-file command connect -> upgrade legacy -> detect -> disconnect
+            File.WriteAllText(Path.Combine(pathsOld.CodexHomeDir, "hooks.json"),
+                "{\"description\":\"keep\",\"hooks\":{\"Stop\":[{\"matcher\":\"keep\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo keep\"}]},{\"hooks\":[{\"type\":\"command\",\"command\":\"powershell.exe -File Invoke-CodexHook.ps1\"}]}]}}", new UTF8Encoding(false));
+            Check(AgentIntegrations.ConnectCodexHooks(pathsNew).Ok, "Codex direct single-file hooks connect");
+            string cxJson = File.ReadAllText(Path.Combine(pathsNew.CodexHomeDir, "hooks.json"), Encoding.UTF8);
+            Check(!cxJson.Contains("Invoke-CodexHook.ps1") && cxJson.Contains("--codex-hook") && cxJson.Contains("echo keep"),
+                "Codex hooks replaced legacy ps1 adapter and preserved user hooks");
+            Check(AgentIntegrations.DetectCodex(pathsNew).HooksConnected, "Codex hooks detected Connected");
+            Check(AgentIntegrations.DisconnectCodexHooks(pathsNew).Ok, "Codex hooks disconnect");
+            string cxAfter = File.ReadAllText(Path.Combine(pathsNew.CodexHomeDir, "hooks.json"), Encoding.UTF8);
+            Check(cxAfter.Contains("echo keep") && !cxAfter.Contains("--codex-hook"), "Codex hooks disconnect preserves user hooks");
+
+            Console.WriteLine("SUCCESS: " + checks + " v2.1 feature & integration checks");
             return 0;
         }
         finally

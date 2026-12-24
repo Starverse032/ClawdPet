@@ -19,9 +19,7 @@ function Stop-RunningClawd {
     $procs = @(Get-Process -Name 'ClawdPet' -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) { return }
     foreach ($p in $procs) {
-        try {
-            [void]$p.CloseMainWindow()
-        } catch { }
+        try { [void]$p.CloseMainWindow() } catch { }
     }
     Start-Sleep -Milliseconds 400
     foreach ($p in $procs) {
@@ -32,22 +30,18 @@ function Stop-RunningClawd {
     Start-Sleep -Milliseconds 300
 }
 
-function New-Shortcut([string]$LinkPath, [string]$TargetPath, [string]$IconPath, [string]$WorkDir, [string]$Description) {
+function New-Shortcut([string]$LinkPath, [string]$TargetPath, [string]$WorkDir, [string]$Description) {
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($LinkPath)
     $lnk.TargetPath = $TargetPath
     $lnk.WorkingDirectory = $WorkDir
-    if ($IconPath -and (Test-Path -LiteralPath $IconPath)) { $lnk.IconLocation = $IconPath }
+    $lnk.IconLocation = "$TargetPath,0"
     $lnk.Description = $Description
     $lnk.Save()
 }
 
 if ($Uninstall) {
     Stop-RunningClawd
-    $connectAg = Join-Path $InstallDir 'Connect-Antigravity.ps1'
-    if (Test-Path -LiteralPath $connectAg) {
-        try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connectAg -Remove } catch { }
-    }
     if (Test-Path -LiteralPath $startShortcut) { Remove-Item -LiteralPath $startShortcut -Force }
     if (Test-Path -LiteralPath $desktopShortcutPath) { Remove-Item -LiteralPath $desktopShortcutPath -Force }
     Remove-ItemProperty -Path $runKey -Name 'ClawdPet' -ErrorAction SilentlyContinue
@@ -67,33 +61,20 @@ if (-not (Test-Path -LiteralPath $srcExe -PathType Leaf)) {
 Stop-RunningClawd
 [void][IO.Directory]::CreateDirectory($InstallDir)
 
-$filesToCopy = @(
-    'ClawdPet.exe',
-    'clawd.ico',
-    'Connect-Antigravity.ps1',
-    'Connect-ClaudeCode.ps1',
-    'Connect-ClaudeDesktop.ps1',
-    'Connect-Codex.ps1',
-    'Connect-CodexHooks.ps1',
-    'Invoke-CodexHook.ps1',
-    'Install-ClawdPet.ps1',
-    'README.md'
-)
-foreach ($name in $filesToCopy) {
-    $src = Join-Path $sourceDir $name
-    if (Test-Path -LiteralPath $src -PathType Leaf) {
-        Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $name) -Force
-    }
+$exePath = Join-Path $InstallDir 'ClawdPet.exe'
+Copy-Item -LiteralPath $srcExe -Destination $exePath -Force
+
+# Optional README copy if present
+$srcReadme = Join-Path $sourceDir 'README.md'
+if (Test-Path -LiteralPath $srcReadme -PathType Leaf) {
+    Copy-Item -LiteralPath $srcReadme -Destination (Join-Path $InstallDir 'README.md') -Force
 }
 
-$exePath = Join-Path $InstallDir 'ClawdPet.exe'
-$iconPath = Join-Path $InstallDir 'clawd.ico'
-
-New-Shortcut -LinkPath $startShortcut -TargetPath $exePath -IconPath $iconPath -WorkDir $InstallDir -Description 'Clawd 桌宠 v2.0'
+New-Shortcut -LinkPath $startShortcut -TargetPath $exePath -WorkDir $InstallDir -Description 'Clawd 桌宠 v2.1'
 Write-Output "Start Menu shortcut: $startShortcut"
 
 if ($DesktopShortcut) {
-    New-Shortcut -LinkPath $desktopShortcutPath -TargetPath $exePath -IconPath $iconPath -WorkDir $InstallDir -Description 'Clawd 桌宠 v2.0'
+    New-Shortcut -LinkPath $desktopShortcutPath -TargetPath $exePath -WorkDir $InstallDir -Description 'Clawd 桌宠 v2.1'
     Write-Output "Desktop shortcut: $desktopShortcutPath"
 }
 
@@ -103,11 +84,13 @@ if ($AutoStart) {
 }
 
 if ($ConnectAntigravity) {
-    $connectScript = Join-Path $InstallDir 'Connect-Antigravity.ps1'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connectScript -PetPath $exePath
+    $connectScript = Join-Path $sourceDir 'Connect-Antigravity.ps1'
+    if (Test-Path -LiteralPath $connectScript -PathType Leaf) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $connectScript -PetPath $exePath
+    }
 }
 
-Write-Output "Installed ClawdPet v2.0 to: $InstallDir"
+Write-Output "Installed single-file ClawdPet v2.1 to: $InstallDir"
 
 if (-not $NoLaunch) {
     Start-Process -FilePath $exePath -WorkingDirectory $InstallDir

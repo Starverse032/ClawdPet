@@ -33,6 +33,14 @@ namespace ClawdPet
         double animTime;
         double happyUntil = -1;
 
+        AgentStatus[] agentStatuses;
+        int selectedAgentIdx;
+        bool agentBusy;
+        string agentFeedback;
+        bool agentFeedbackOk = true;
+        string sysFeedback;
+        bool sysFeedbackOk = true;
+
         Rectangle[] tabRects = new Rectangle[4];
         Rectangle badgeRect;
         UiPalette pal;
@@ -75,8 +83,9 @@ namespace ClawdPet
             catch (Exception) { }
 
             float scale = GetScale();
-            ClientSize = new Size(S(780, scale), S(560, scale));
+            ClientSize = new Size(S(820, scale), S(620, scale));
             ApplyTheme();
+            if (!offlinePreview) RefreshAgentStatuses();
 
             if (!offlinePreview)
             {
@@ -88,6 +97,54 @@ namespace ClawdPet
                 };
                 animTimer.Start();
             }
+        }
+
+        void RefreshAgentStatuses()
+        {
+            if (offlinePreview) return;
+            try { agentStatuses = AgentIntegrations.DetectAll(AgentPaths.Default()); }
+            catch (Exception) { }
+        }
+
+        void RunAgentOp(string busyText, Func<IntegrationResult> op)
+        {
+            if (offlinePreview || agentBusy) return;
+            agentBusy = true;
+            agentFeedback = busyText;
+            agentFeedbackOk = true;
+            Invalidate();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                IntegrationResult res;
+                AgentStatus[] updated = null;
+                try
+                {
+                    res = op();
+                    updated = AgentIntegrations.DetectAll(AgentPaths.Default());
+                }
+                catch (Exception ex)
+                {
+                    res = new IntegrationResult { Ok = false, Message = "操作异常：" + ex.Message };
+                }
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            agentBusy = false;
+                            if (updated != null) agentStatuses = updated;
+                            agentFeedbackOk = res.Ok;
+                            string msg = res.Message ?? "";
+                            if (!string.IsNullOrEmpty(res.NextStepHint))
+                                msg += "  下一步：" + res.NextStepHint;
+                            agentFeedback = msg;
+                            Invalidate();
+                        });
+                    }
+                }
+                catch (Exception) { agentBusy = false; }
+            });
         }
 
         float GetScale()
@@ -175,7 +232,12 @@ namespace ClawdPet
             {
                 if (tabRects[i].Contains(e.Location))
                 {
-                    if (activeTab != i) { activeTab = i; Invalidate(); }
+                    if (activeTab != i)
+                    {
+                        activeTab = i;
+                        if (activeTab == 2 && !offlinePreview) RefreshAgentStatuses();
+                        Invalidate();
+                    }
                     return;
                 }
             }
@@ -210,7 +272,7 @@ namespace ClawdPet
             g.Clear(pal.WindowBg);
 
             hits.Clear();
-            float s = ClientSize.Width / 780f;
+            float s = ClientSize.Width / 820f;
             int pad = S(20, s);
 
             DrawHeader(g, s, pad);
@@ -247,8 +309,8 @@ namespace ClawdPet
                 g.DrawString("v" + Program.Version, verF, sb, pad + S(40, s), S(37, s));
 
             // Segmented tab bar
-            int barX = S(160, s);
-            int barW = S(420, s);
+            int barX = S(172, s);
+            int barW = S(448, s);
             int barH = S(36, s);
             int barY = S(13, s);
             using (GraphicsPath bp = ThemeHelper.RoundedRect(new RectangleF(barX, barY, barW, barH), S(9, s)))
@@ -295,10 +357,10 @@ namespace ClawdPet
         void DrawOverviewTab(Graphics g, Rectangle area, float s)
         {
             int gap = S(14, s);
-            int leftW = S(236, s);
+            int leftW = S(246, s);
             int rightX = area.X + leftW + gap;
             int rightW = area.Width - leftW - gap;
-            int topH = S(374, s);
+            int topH = S(434, s);
 
             // Left card: Live animated Clawd + XP bar
             Rectangle petCard = new Rectangle(area.X, area.Y, leftW, topH);
@@ -650,27 +712,42 @@ namespace ClawdPet
             }
         }
 
-        // ------------------------------------------------------------------ Tab 2: AI Integration Center
+        // ------------------------------------------------------------------ Tab 2: Visual AI Integration Center
         void DrawAiTab(Graphics g, Rectangle area, float s)
         {
-            int gap = S(14, s);
+            if (agentStatuses == null || agentStatuses.Length != 4)
+            {
+                agentStatuses = offlinePreview ? MakeDemoStatuses() : AgentIntegrations.DetectAll(AgentPaths.Default());
+            }
 
-            // Top status banner
-            Rectangle banner = new Rectangle(area.X, area.Y, area.Width, S(78, s));
+            int gap = S(10, s);
+
+            // Top status & quick 3-step guide banner
+            Rectangle banner = new Rectangle(area.X, area.Y, area.Width, S(68, s));
             DrawCard(g, banner, s);
             Color dotCol = settings.ClaudeEnabled ? pal.Success : pal.Subtext;
             using (SolidBrush db = new SolidBrush(dotCol))
-                g.FillEllipse(db, banner.X + S(20, s), banner.Y + S(24, s), S(12, s), S(12, s));
+                g.FillEllipse(db, banner.X + S(16, s), banner.Y + S(17, s), S(10, s), S(10, s));
             string curText = !settings.ClaudeEnabled ? "AI 联动已暂停"
                 : ctx != null ? ctx.Claude.StatusText : "Clawd · 等待 AI 联动";
             using (SolidBrush tb = new SolidBrush(pal.Text))
-                g.DrawString(curText, Fonts.Text(15f * s), tb, banner.X + S(40, s), banner.Y + S(17, s));
+                g.DrawString(curText, Fonts.Text(13.5f * s), tb, banner.X + S(32, s), banner.Y + S(11, s));
             int sessCount = ctx != null ? ctx.Claude.SessionCount : 0;
             using (SolidBrush sb = new SolidBrush(pal.Subtext))
-                g.DrawString("当前活跃会话：" + sessCount + " 个 · 仅读取状态元数据，绝不保存提示词与对话内容",
-                    Fonts.Text(11.5f * s), sb, banner.X + S(40, s), banner.Y + S(44, s));
+                g.DrawString("活跃会话 " + sessCount + " 个  ·  ① 点卡片「一键接入」 → ② 按下方指引重启 / 信任 → ③ 对话自动联动",
+                    Fonts.Text(10.5f * s), sb, banner.X + S(16, s), banner.Y + S(39, s));
 
-            Rectangle toggleBtn = new Rectangle(banner.Right - S(126, s), banner.Y + S(22, s), S(106, s), S(34, s));
+            Rectangle refreshBtn = new Rectangle(banner.Right - S(204, s), banner.Y + S(18, s), S(86, s), S(32, s));
+            DrawButton(g, refreshBtn, "刷新状态", "ai_refresh", false, false, s);
+            AddHit(refreshBtn, "ai_refresh", delegate
+            {
+                if (offlinePreview) return;
+                RefreshAgentStatuses();
+                agentFeedbackOk = true;
+                agentFeedback = "已重新检测本机 4 大 AI 客户端的接入状态。";
+            });
+
+            Rectangle toggleBtn = new Rectangle(banner.Right - S(110, s), banner.Y + S(18, s), S(94, s), S(32, s));
             DrawButton(g, toggleBtn, settings.ClaudeEnabled ? "暂停联动" : "启用联动", "ai_toggle", settings.ClaudeEnabled, false, s);
             AddHit(toggleBtn, "ai_toggle", delegate
             {
@@ -678,80 +755,232 @@ namespace ClawdPet
                 settings.Save();
             });
 
-            // 2x2 integration cards
+            // 2x2 interactive Agent cards
             int gy = banner.Bottom + gap;
             int cw = (area.Width - gap) / 2;
-            int ch = S(132, s);
-            string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            int ch = S(120, s);
 
-            bool agOk = FileHasClawd(Path.Combine(user, @".gemini\config\hooks.json"))
-                     || FileHasClawd(Path.Combine(user, @".gemini\config\mcp_config.json"));
-            bool ccOk = FileHasClawd(Path.Combine(user, @".claude\settings.json"));
-            bool cdOk = FileHasClawd(Path.Combine(appData, @"Claude\claude_desktop_config.json"));
-            bool cxOk = FileHasClawd(Path.Combine(user, @".codex\hooks.json"))
-                     || FileHasClawd(Path.Combine(user, @".codex\config.toml"));
-
-            string[] titles = { "Antigravity Desktop", "Claude Code", "Claude Desktop", "Codex / ChatGPT" };
-            string[] brands = { "antigravity", "claude", "claude", "chatgpt" };
-            bool[] states = { agOk, ccOk, cdOk, cxOk };
-            string[] descs = {
-                "原生生命周期 Hooks + 本地 MCP 工具\n实时显示思考、工具调用、等待与完成礼花",
-                "终端 / VS Code / Desktop Code 页\n支持 10 个状态 Hooks 与并发会话优先级",
-                "普通 Chat 页本地 MCP 控制器\n可在对话中主动控制桌宠动作与气泡",
-                "Codex 生命周期 Hooks + MCP 工具\n内置后台 rollout 补偿，防止漏发 Stop"
+            string[] titles = { "Antigravity Desktop", "Codex / ChatGPT", "Claude Code", "Claude Desktop (Chat)" };
+            string[] brands = { "antigravity", "chatgpt", "claude", "claude" };
+            string[] caps = {
+                "MCP 工具 + 原生生命周期 Hooks（思考/工具/礼花）",
+                "10 项生命周期 Hooks + MCP（单文件直连，无需脚本）",
+                "10 项状态 Hooks（终端 / VS Code / Code 页通用）",
+                "普通 Chat 页本地 MCP 工具（主动控制桌宠动作）"
             };
-            string[] scripts = { "Connect-Antigravity.ps1", "Connect-ClaudeCode.ps1", "Connect-ClaudeDesktop.ps1", "Connect-CodexHooks.ps1" };
 
             for (int i = 0; i < 4; i++)
             {
+                int idx = i;
+                AgentStatus st = agentStatuses[i];
                 int r = i / 2, c = i % 2;
                 Rectangle cr = new Rectangle(area.X + c * (cw + gap), gy + r * (ch + gap), cw, ch);
-                DrawCard(g, cr, s);
-
+                bool isSel = selectedAgentIdx == i;
                 Color bc = ThemeHelper.BrandColor(brands[i]);
-                using (GraphicsPath bp = ThemeHelper.RoundedRect(new RectangleF(cr.X, cr.Y + S(18, s), S(4, s), S(32, s)), 2f))
+
+                using (GraphicsPath path = ThemeHelper.RoundedRect(cr, S(12, s)))
+                {
+                    using (SolidBrush br = new SolidBrush(pal.CardBg)) g.FillPath(br, path);
+                    using (Pen pen = new Pen(isSel ? bc : pal.Border, isSel ? 2f : 1f)) g.DrawPath(pen, path);
+                }
+
+                // Brand bar
+                using (GraphicsPath bp = ThemeHelper.RoundedRect(new RectangleF(cr.X + S(1, s), cr.Y + S(16, s), S(4, s), S(28, s)), 2f))
                 using (SolidBrush bb = new SolidBrush(bc))
                     g.FillPath(bb, bp);
 
                 using (SolidBrush tb = new SolidBrush(pal.Text))
-                    g.DrawString(titles[i], Fonts.Text(14.5f * s), tb, cr.X + S(18, s), cr.Y + S(16, s));
+                    g.DrawString(titles[i], Fonts.Text(13.5f * s), tb, cr.X + S(16, s), cr.Y + S(13, s));
 
-                Rectangle pill = new Rectangle(cr.Right - S(84, s), cr.Y + S(16, s), S(68, s), S(24, s));
-                Color stCol = states[i] ? pal.Success : pal.Subtext;
-                using (GraphicsPath pp = ThemeHelper.RoundedRect(pill, S(12, s)))
-                using (SolidBrush pb = new SolidBrush(Color.FromArgb(states[i] ? 38 : 26, stCol)))
+                // Status pill
+                Color stCol = st.State == AgentStatusKind.Connected ? pal.Success
+                    : st.State == AgentStatusKind.NeedsUpdate ? pal.Warning
+                    : st.State == AgentStatusKind.Partial ? bc : pal.Subtext;
+                Rectangle pill = new Rectangle(cr.Right - S(82, s), cr.Y + S(13, s), S(68, s), S(22, s));
+                using (GraphicsPath pp = ThemeHelper.RoundedRect(pill, S(11, s)))
+                using (SolidBrush pb = new SolidBrush(Color.FromArgb(st.State == AgentStatusKind.NotConfigured ? 24 : 38, stCol)))
                     g.FillPath(pb, pp);
                 using (SolidBrush pt = new SolidBrush(stCol))
-                    DrawCenteredText(g, states[i] ? "已连接" : "未配置", Fonts.Text(11f * s), pt, pill);
+                    DrawCenteredText(g, st.BadgeText, Fonts.Text(10.5f * s), pt, pill);
 
                 using (SolidBrush db = new SolidBrush(pal.Subtext))
-                    g.DrawString(descs[i], Fonts.Text(11.5f * s), db, cr.X + S(18, s), cr.Y + S(50, s));
-                using (SolidBrush sb = new SolidBrush(bc))
-                    g.DrawString("接入脚本：" + scripts[i], Fonts.Text(11f * s), sb, cr.X + S(18, s), cr.Bottom - S(28, s));
+                    g.DrawString(caps[i], Fonts.Text(10.5f * s), db, cr.X + S(16, s), cr.Y + S(40, s));
+                using (SolidBrush dl = new SolidBrush(st.State == AgentStatusKind.Connected ? pal.Success : (st.State == AgentStatusKind.NeedsUpdate ? pal.Warning : pal.Text)))
+                    g.DrawString(st.DetailLine, Fonts.Text(10.5f * s), dl, cr.X + S(16, s), cr.Y + S(60, s));
+
+                // Buttons
+                string primaryLabel = st.State == AgentStatusKind.Connected ? "重新配置"
+                    : st.State == AgentStatusKind.NeedsUpdate ? "更新路径"
+                    : st.State == AgentStatusKind.Partial ? "补全接入" : "一键接入";
+                bool hasConnected = st.State != AgentStatusKind.NotConfigured;
+                int btnY = cr.Bottom - S(36, s);
+                Rectangle mainBtn = new Rectangle(cr.X + S(16, s), btnY, S(104, s), S(27, s));
+                DrawButton(g, mainBtn, agentBusy ? "处理中…" : primaryLabel, "agent_con_" + i, false, !hasConnected || st.State != AgentStatusKind.Connected, s);
+                AddHit(mainBtn, "agent_con_" + i, delegate
+                {
+                    selectedAgentIdx = idx;
+                    AgentKind kind = (AgentKind)idx;
+                    RunAgentOp("正在配置 " + titles[idx] + "…", delegate
+                    {
+                        AgentPaths p = AgentPaths.Default();
+                        if (kind == AgentKind.Antigravity) return AgentIntegrations.ConnectAntigravity(p);
+                        if (kind == AgentKind.Codex) return AgentIntegrations.ConnectCodexAll(p);
+                        if (kind == AgentKind.ClaudeCode) return AgentIntegrations.ConnectClaudeCode(p);
+                        return AgentIntegrations.ConnectClaudeDesktop(p);
+                    });
+                });
+
+                if (hasConnected)
+                {
+                    Rectangle remBtn = new Rectangle(mainBtn.Right + S(8, s), btnY, S(82, s), S(27, s));
+                    DrawButton(g, remBtn, "解除接入", "agent_rem_" + i, false, false, s);
+                    AddHit(remBtn, "agent_rem_" + i, delegate
+                    {
+                        selectedAgentIdx = idx;
+                        AgentKind kind = (AgentKind)idx;
+                        RunAgentOp("正在解除 " + titles[idx] + "…", delegate
+                        {
+                            AgentPaths p = AgentPaths.Default();
+                            if (kind == AgentKind.Antigravity) return AgentIntegrations.DisconnectAntigravity(p);
+                            if (kind == AgentKind.Codex) return AgentIntegrations.DisconnectCodexAll(p);
+                            if (kind == AgentKind.ClaudeCode) return AgentIntegrations.DisconnectClaudeCode(p);
+                            return AgentIntegrations.DisconnectClaudeDesktop(p);
+                        });
+                    });
+                }
+
+                // Selecting the card itself switches the guidance panel
+                AddHit(new Rectangle(cr.X, cr.Y, cr.Width, cr.Height - S(40, s)), "agent_sel_" + i, delegate
+                {
+                    selectedAgentIdx = idx;
+                });
             }
 
+            // Guided Step-by-Step Panel for the selected Agent
+            int guideY = gy + 2 * (ch + gap);
+            int guideH = S(138, s);
+            Rectangle guideCard = new Rectangle(area.X, guideY, area.Width, guideH);
+            DrawCard(g, guideCard, s);
+
+            Color selCol = ThemeHelper.BrandColor(brands[selectedAgentIdx]);
+            using (SolidBrush tb = new SolidBrush(pal.Text))
+                g.DrawString("接入指引 · " + titles[selectedAgentIdx], Fonts.Text(13f * s), tb, guideCard.X + S(16, s), guideCard.Y + S(12, s));
+
+            // Extra granular buttons for Codex
+            int rightEdge = guideCard.Right - S(16, s);
+            Rectangle openDirBtn = new Rectangle(rightEdge - S(100, s), guideCard.Y + S(9, s), S(100, s), S(26, s));
+            DrawButton(g, openDirBtn, "打开配置目录", "agent_dir", false, false, s);
+            AddHit(openDirBtn, "agent_dir", delegate
+            {
+                if (offlinePreview) return;
+                try
+                {
+                    string d = agentStatuses[selectedAgentIdx].ConfigDir;
+                    if (!string.IsNullOrEmpty(d))
+                    {
+                        Directory.CreateDirectory(d);
+                        Process.Start("explorer.exe", d);
+                    }
+                }
+                catch (Exception) { }
+            });
+            if (selectedAgentIdx == (int)AgentKind.Codex)
+            {
+                Rectangle mcpOnlyBtn = new Rectangle(openDirBtn.Left - S(82, s), guideCard.Y + S(9, s), S(74, s), S(26, s));
+                Rectangle hkOnlyBtn = new Rectangle(mcpOnlyBtn.Left - S(86, s), guideCard.Y + S(9, s), S(78, s), S(26, s));
+                DrawButton(g, hkOnlyBtn, "仅接 Hooks", "codex_hk_only", false, false, s);
+                AddHit(hkOnlyBtn, "codex_hk_only", delegate
+                {
+                    RunAgentOp("正在写入 Codex Hooks…", delegate { return AgentIntegrations.ConnectCodexHooks(AgentPaths.Default()); });
+                });
+                DrawButton(g, mcpOnlyBtn, "仅接 MCP", "codex_mcp_only", false, false, s);
+                AddHit(mcpOnlyBtn, "codex_mcp_only", delegate
+                {
+                    RunAgentOp("正在注册 Codex MCP…", delegate { return AgentIntegrations.ConnectCodexMcp(AgentPaths.Default()); });
+                });
+            }
+
+            string[][] stepsByAgent = new string[][]
+            {
+                new string[] {
+                    "点击卡片「一键接入」，自动写入 mcp_config.json 与 hooks.json（自动 .bak 备份）。",
+                    "完全退出并重新打开 Antigravity Desktop，使新配置生效。",
+                    "开启本地对话即可自动显示思考 / 工具 / 礼花；也可直接说「用 clawdpet 让桌宠跳个舞」。"
+                },
+                new string[] {
+                    "点击「一键接入」，自动写入 10 项 Hooks 与 MCP（单文件直连，无需外部 .ps1 脚本）。",
+                    "重要：在 Codex 输入 /hooks，审阅并信任指向本程序的 10 个 Hooks（不信任不会触发）。",
+                    "在「设置 → MCP 服务器」确认 clawdpet 已启用，新开对话即可自动联动与收尾庆祝。"
+                },
+                new string[] {
+                    "点击「一键接入」，将 10 项状态 Hooks 合并至 settings.json（保留原有模型与权限配置）。",
+                    "重新打开 Claude Code 终端、VS Code 扩展或 Claude Desktop 的 Code 页会话。",
+                    "发送提示、调用工具或等待确认时桌宠会自动反应（云端/WSL 会话暂不支持本地 exe）。"
+                },
+                new string[] {
+                    "点击「一键接入」，自动识别标准 / 3p 模式并注册本地 MCP 服务 clawdpet。",
+                    "完全退出 Claude Desktop（含系统托盘图标）后重新启动。",
+                    "在普通 Chat 聊天中直接说「用 clawdpet 让桌宠跳个舞，并说：你好！」即可体验。"
+                }
+            };
+            string[] curSteps = stepsByAgent[selectedAgentIdx];
+            int sy = guideCard.Y + S(42, s);
+            for (int k = 0; k < curSteps.Length; k++)
+            {
+                Rectangle numBox = new Rectangle(guideCard.X + S(16, s), sy + S(1, s), S(16, s), S(16, s));
+                using (GraphicsPath np = ThemeHelper.RoundedRect(numBox, S(4, s)))
+                using (SolidBrush nb = new SolidBrush(Color.FromArgb(42, selCol)))
+                    g.FillPath(nb, np);
+                using (SolidBrush nt = new SolidBrush(selCol))
+                    DrawCenteredText(g, (k + 1).ToString(), Fonts.Text(9.5f * s), nt, numBox);
+                using (SolidBrush st = new SolidBrush(pal.Text))
+                    g.DrawString(curSteps[k], Fonts.Text(10.5f * s), st, numBox.Right + S(8, s), sy + S(1, s));
+                sy += S(21, s);
+            }
+
+            // Live Feedback strip inside guidance card
+            Rectangle fbBar = new Rectangle(guideCard.X + S(16, s), guideCard.Bottom - S(30, s), guideCard.Width - S(32, s), S(22, s));
+            bool hasFb = !string.IsNullOrEmpty(agentFeedback);
+            Color fbCol = !hasFb ? pal.Subtext : (agentBusy ? ThemeHelper.BrandColor("antigravity") : (agentFeedbackOk ? pal.Success : pal.Danger));
+            using (GraphicsPath fp = ThemeHelper.RoundedRect(fbBar, S(6, s)))
+            using (SolidBrush fbg = new SolidBrush(hasFb ? Color.FromArgb(30, fbCol) : pal.CardAltBg))
+                g.FillPath(fbg, fp);
+            string fbText = hasFb ? agentFeedback : "安全提示：所有配置改动前均自动创建 .bak 备份；仅传递状态元数据，绝不保存提示词与对话内容。";
+            using (SolidBrush ft = new SolidBrush(fbCol))
+                g.DrawString(fbText, Fonts.Text(10f * s), ft, fbBar.X + S(8, s), fbBar.Y + S(4, s));
+
             // Bottom live demo strip
-            Rectangle demo = new Rectangle(area.X, gy + 2 * (ch + gap), area.Width, S(76, s));
+            Rectangle demo = new Rectangle(area.X, guideCard.Bottom + gap, area.Width, S(54, s));
             DrawCard(g, demo, s);
             using (SolidBrush tb = new SolidBrush(pal.Text))
-                g.DrawString("联动效果即时预览", Fonts.Text(13.5f * s), tb, demo.X + S(20, s), demo.Y + S(16, s));
+                g.DrawString("联动效果即时预览", Fonts.Text(12.5f * s), tb, demo.X + S(16, s), demo.Y + S(10, s));
             using (SolidBrush sb = new SolidBrush(pal.Subtext))
-                g.DrawString("无需等待 AI 回复，点一下立刻看动画与音效", Fonts.Text(11f * s), sb, demo.X + S(20, s), demo.Y + S(42, s));
+                g.DrawString("点一下立刻在桌宠上看动画、气泡与音效", Fonts.Text(10f * s), sb, demo.X + S(16, s), demo.Y + S(30, s));
 
             string[] dLabels = { "模拟思考中", "模拟等待确认", "模拟回复完成" };
             string[] dKinds = { "thinking", "waiting", "done" };
-            int dx = demo.Right - S(366, s);
+            int dx = demo.Right - S(358, s);
             for (int i = 0; i < 3; i++)
             {
                 string kind = dKinds[i];
-                Rectangle dr = new Rectangle(dx + i * S(118, s), demo.Y + S(21, s), S(108, s), S(34, s));
+                Rectangle dr = new Rectangle(dx + i * S(114, s), demo.Y + S(12, s), S(106, s), S(30, s));
                 DrawButton(g, dr, dLabels[i], "demo_" + kind, false, i == 2, s);
                 AddHit(dr, "demo_" + kind, delegate
                 {
                     if (!offlinePreview && ctx != null) ctx.SimulateAi(kind);
                 });
             }
+        }
+
+        static AgentStatus[] MakeDemoStatuses()
+        {
+            return new AgentStatus[]
+            {
+                new AgentStatus { Kind = AgentKind.Antigravity, State = AgentStatusKind.Connected, BadgeText = "已连接", DetailLine = "MCP ✓ · Hooks ✓ · 路径已匹配当前程序", McpConnected = true, HooksConnected = true },
+                new AgentStatus { Kind = AgentKind.Codex, State = AgentStatusKind.Partial, BadgeText = "部分接入", DetailLine = "MCP ○ · Hooks ✓ · 点击可补全", McpConnected = false, HooksConnected = true },
+                new AgentStatus { Kind = AgentKind.ClaudeCode, State = AgentStatusKind.NotConfigured, BadgeText = "未配置", DetailLine = "Hooks ○ · 点击「一键接入」写入配置" },
+                new AgentStatus { Kind = AgentKind.ClaudeDesktop, State = AgentStatusKind.NeedsUpdate, BadgeText = "需更新", DetailLine = "MCP 已存在但指向旧路径，点击更新" }
+            };
         }
 
         // ------------------------------------------------------------------ Tab 3: Preferences
@@ -822,15 +1051,43 @@ namespace ClawdPet
             DrawButton(g, sTest2, "完成和弦", "snd_done", false, false, s);
             AddHit(sTest2, "snd_done", delegate { SoundFx.Play(SoundKind.Success, settings, true); });
 
-            // Card D: System & Data
-            Rectangle c4 = new Rectangle(area.X, c3.Bottom + gap, area.Width, S(94, s));
+            // Card D: System & Single-File Portable Shortcuts
+            Rectangle c4 = new Rectangle(area.X, c3.Bottom + gap, area.Width, S(128, s));
             DrawCard(g, c4, s);
+            using (SolidBrush tb = new SolidBrush(pal.Text))
+                g.DrawString("系统与单文件便携", Fonts.Text(13.5f * s), tb, c4.X + S(20, s), c4.Y + S(14, s));
+            using (SolidBrush vt = new SolidBrush(pal.Subtext))
+                g.DrawString("ClawdPet v" + Program.Version + " · 单文件开箱即用", Fonts.Text(11f * s), vt, c4.Right - S(226, s), c4.Y + S(16, s));
+
             bool autoOn = !offlinePreview && AutoStart.Enabled;
-            Rectangle autoBtn = new Rectangle(c4.X + S(20, s), c4.Y + S(28, s), S(160, s), S(38, s));
+            int sbY = c4.Y + S(46, s);
+            int sbGap = S(12, s);
+            int sbW = (c4.Width - S(40, s) - sbGap * 3) / 4;
+            Rectangle autoBtn = new Rectangle(c4.X + S(20, s), sbY, sbW, S(34, s));
             DrawButton(g, autoBtn, autoOn ? "开机自启：已开启" : "开机自启：未开启", "sys_auto", autoOn, false, s);
             AddHit(autoBtn, "sys_auto", delegate { if (!offlinePreview) AutoStart.Enabled = !AutoStart.Enabled; });
 
-            Rectangle dirBtn = new Rectangle(autoBtn.Right + S(12, s), c4.Y + S(28, s), S(148, s), S(38, s));
+            Rectangle deskBtn = new Rectangle(autoBtn.Right + sbGap, sbY, sbW, S(34, s));
+            DrawButton(g, deskBtn, "创建桌面快捷方式", "sys_desk", false, false, s);
+            AddHit(deskBtn, "sys_desk", delegate
+            {
+                if (offlinePreview) return;
+                IntegrationResult r = ShortcutHelper.CreateDesktopShortcut(Application.ExecutablePath);
+                sysFeedbackOk = r.Ok;
+                sysFeedback = r.Message;
+            });
+
+            Rectangle menuBtn = new Rectangle(deskBtn.Right + sbGap, sbY, sbW, S(34, s));
+            DrawButton(g, menuBtn, "创建开始菜单图标", "sys_start", false, false, s);
+            AddHit(menuBtn, "sys_start", delegate
+            {
+                if (offlinePreview) return;
+                IntegrationResult r = ShortcutHelper.CreateStartMenuShortcut(Application.ExecutablePath);
+                sysFeedbackOk = r.Ok;
+                sysFeedback = r.Message;
+            });
+
+            Rectangle dirBtn = new Rectangle(menuBtn.Right + sbGap, sbY, sbW, S(34, s));
             DrawButton(g, dirBtn, "打开数据目录", "sys_dir", false, false, s);
             AddHit(dirBtn, "sys_dir", delegate
             {
@@ -842,10 +1099,9 @@ namespace ClawdPet
                 catch (Exception) { }
             });
 
-            using (SolidBrush tb = new SolidBrush(pal.Text))
-                g.DrawString("ClawdPet v" + Program.Version, Fonts.Text(13.5f * s), tb, c4.Right - S(230, s), c4.Y + S(26, s));
-            using (SolidBrush sb = new SolidBrush(pal.Subtext))
-                g.DrawString("零外部依赖 · .NET Framework 4.x", Fonts.Text(11f * s), sb, c4.Right - S(230, s), c4.Y + S(50, s));
+            string sText = !string.IsNullOrEmpty(sysFeedback) ? sysFeedback : "当前程序可复制到任意目录直接双击运行，无需安装 .ps1 或额外依赖。";
+            using (SolidBrush sf = new SolidBrush(!string.IsNullOrEmpty(sysFeedback) ? (sysFeedbackOk ? pal.Success : pal.Danger) : pal.Subtext))
+                g.DrawString(sText, Fonts.Text(10.5f * s), sf, c4.X + S(20, s), c4.Y + S(93, s));
         }
 
         // ------------------------------------------------------------------ Helpers
@@ -1001,11 +1257,22 @@ namespace ClawdPet
                 {
                     f.activeTab = tab;
                     if (tab == 1) { f.previewPoseIdx = 4; }
+                    if (tab == 2) { f.selectedAgentIdx = 0; }
                     using (Bitmap bmp = new Bitmap(f.Width, f.Height))
                     {
                         f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
                         bmp.Save(Path.Combine(dir, "tab" + tab + "_light.png"), ImageFormat.Png);
                     }
+                }
+                // Extra Codex guidance + success feedback shot
+                f.activeTab = 2;
+                f.selectedAgentIdx = 1;
+                f.agentFeedbackOk = true;
+                f.agentFeedback = "已成功接入 Codex（10 项 Hooks + MCP）。  下一步：请在 Codex 输入 /hooks 审阅信任 10 个 Hooks。";
+                using (Bitmap bmp = new Bitmap(f.Width, f.Height))
+                {
+                    f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                    bmp.Save(Path.Combine(dir, "tab2_codex_light.png"), ImageFormat.Png);
                 }
             }
 
@@ -1021,6 +1288,12 @@ namespace ClawdPet
                 {
                     f.activeTab = tab;
                     if (tab == 1) { f.previewDarkBg = true; f.previewPoseIdx = 3; }
+                    if (tab == 2)
+                    {
+                        f.selectedAgentIdx = 1;
+                        f.agentFeedbackOk = true;
+                        f.agentFeedback = "已写入 10 项 Codex 生命周期 Hooks（单文件直连）。  下一步：请在 Codex 中输入 /hooks 信任。";
+                    }
                     using (Bitmap bmp = new Bitmap(f.Width, f.Height))
                     {
                         f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));

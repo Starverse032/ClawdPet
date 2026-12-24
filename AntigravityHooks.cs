@@ -121,7 +121,12 @@ namespace ClawdPet
             catch (Exception) { /* Hook failures must never affect Antigravity. */ }
             finally
             {
-                try { Console.Out.WriteLine("{}"); } catch (Exception) { }
+                try
+                {
+                    using (StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true })
+                        output.WriteLine("{}");
+                }
+                catch (Exception) { }
             }
             return 0;
         }
