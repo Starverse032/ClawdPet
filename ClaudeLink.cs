@@ -80,6 +80,7 @@ namespace ClawdPet
         readonly string dir;
         readonly Dictionary<string, ClaudeActivity> sessions = new Dictionary<string, ClaudeActivity>();
         readonly CodexCompletionMonitor codexCompletion = new CodexCompletionMonitor();
+        readonly CodexSessionWatcher codexWatcher = new CodexSessionWatcher();
         long lastEventTicks;
         string lastEvent, published;
         public ClaudeActivity Current;
@@ -306,6 +307,7 @@ namespace ClawdPet
                     }
                 }
                 foreach (ClaudeEvent ev in codexCompletion.Poll(sessions, DateTime.UtcNow)) Accept(ev);
+                foreach (ClaudeEvent ev in codexWatcher.Poll(DateTime.UtcNow)) Accept(ev);
                 Select(DateTime.UtcNow);
             }
             catch (Exception ex) { Log.Error(ex); }

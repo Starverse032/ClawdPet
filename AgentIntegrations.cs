@@ -381,7 +381,23 @@ namespace ClawdPet
 
         static string MakeDirectCodexHookCommand(string petExe)
         {
-            return "\"" + Path.GetFullPath(petExe) + "\" --codex-hook";
+            string full = Path.GetFullPath(petExe);
+            if (IsSafeBarePath(full))
+                return full + " --codex-hook";
+            return "& '" + full.Replace("'", "''") + "' --codex-hook";
+        }
+
+        static bool IsSafeBarePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            for (int i = 0; i < path.Length; i++)
+            {
+                char c = path[i];
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == ':' || c == '\\' || c == '/' || c == '_' || c == '.' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
         }
 
         static string MakeNativeAntigravityHookCommand(string petExe, string eventName)
@@ -600,10 +616,12 @@ namespace ClawdPet
                                 {
                                     Dictionary<string, object> hd = AsDict(h);
                                     string cmd = GetString(hd, "command");
-                                    if (IsOurCodexHookCommand(cmd))
+                                    string cmdWin = GetString(hd, "commandWindows");
+                                    if (IsOurCodexHookCommand(cmd) || IsOurCodexHookCommand(cmdWin))
                                     {
                                         matched++;
-                                        if (!string.Equals(cmd, expectedCmd, StringComparison.OrdinalIgnoreCase))
+                                        if (!string.Equals(cmd, expectedCmd, StringComparison.OrdinalIgnoreCase)
+                                            || (!string.IsNullOrEmpty(cmdWin) && !string.Equals(cmdWin, expectedCmd, StringComparison.OrdinalIgnoreCase)))
                                             hooksOutdated = true;
                                         break;
                                     }

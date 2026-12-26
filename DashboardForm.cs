@@ -764,7 +764,7 @@ namespace ClawdPet
             string[] brands = { "antigravity", "chatgpt", "claude", "claude" };
             string[] caps = {
                 "MCP 工具 + 原生生命周期 Hooks（思考/工具/礼花）",
-                "10 项生命周期 Hooks + MCP（单文件直连，无需脚本）",
+                "零配置自动感知思考/完成 + 10 项原生 Hooks 与 MCP",
                 "10 项状态 Hooks（终端 / VS Code / Code 页通用）",
                 "普通 Chat 页本地 MCP 工具（主动控制桌宠动作）"
             };
@@ -908,9 +908,9 @@ namespace ClawdPet
                     "开启本地对话即可自动显示思考 / 工具 / 礼花；也可直接说「用 clawdpet 让桌宠跳个舞」。"
                 },
                 new string[] {
-                    "点击「一键接入」，自动写入 10 项 Hooks 与 MCP（单文件直连，无需外部 .ps1 脚本）。",
-                    "重要：在 Codex 输入 /hooks，审阅并信任指向本程序的 10 个 Hooks（不信任不会触发）。",
-                    "在「设置 → MCP 服务器」确认 clawdpet 已启用，新开对话即可自动联动与收尾庆祝。"
+                    "开箱自动联动：保持桌宠运行即可自动感知 Codex 思考、回复完成与中断（仅读状态元数据）。",
+                    "点击「一键接入 / 更新」写入 PowerShell 兼容 Hooks 与 MCP（修复旧版引号语法问题）。",
+                    "在 Codex 输入 /hooks 信任 10 个 Hooks，即可额外解锁精确工具提示与权限等待提醒。"
                 },
                 new string[] {
                     "点击「一键接入」，将 10 项状态 Hooks 合并至 settings.json（保留原有模型与权限配置）。",

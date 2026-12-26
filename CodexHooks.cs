@@ -43,6 +43,7 @@ namespace ClawdPet
             {
                 if (previous.Ticks > ev.Ticks) return null;
                 if (ev.Event == "SessionStart" && previous.Active) return null; // resume/compact during a turn
+                if (ev.Event == "UserPromptSubmit" && !string.IsNullOrEmpty(ev.Turn) && previous.Turn == ev.Turn) return null; // dedupe native hook + watcher for same turn
                 if (ev.Event != "UserPromptSubmit" && ev.Event != "SessionStart" && ev.Event != "SessionEnd")
                 {
                     if (!string.IsNullOrEmpty(previous.Turn) && !string.IsNullOrEmpty(ev.Turn) && previous.Turn != ev.Turn) return null;
@@ -60,7 +61,7 @@ namespace ClawdPet
                     bool question = tool == "request_user_input" || tool == "request_user_input_async" ||
                         tool.EndsWith("__request_user_input", StringComparison.Ordinal) || tool == "AskUserQuestion";
                     a.Kind = question ? "waiting" : "working";
-                    a.Text = question ? "ChatGPT · 等你回答～" : tool == "Bash" || tool == "exec_command" ?
+                    a.Text = question ? "ChatGPT · 等你回答～" : tool == "Bash" || tool == "exec_command" || tool == "exec" ?
                         "ChatGPT · 正在运行命令…" : tool == "apply_patch" ? "ChatGPT · 正在修改文件…" : "ChatGPT · 正在使用工具…";
                     break;
                 case "PermissionRequest": a.Kind = "waiting"; a.Text = "ChatGPT · 等你确认～"; break;
@@ -204,6 +205,331 @@ namespace ClawdPet
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return null;
+        }
+    }
+
+    // Zero-config, read-only, metadata-only incremental watcher for Codex rollout logs.
+    // Emits UserPromptSubmit / Stop / Interrupt for main user sessions only (subagents skipped).
+    sealed class CodexSessionWatcher
+    {
+        readonly string root;
+        readonly DateTime startedUtc;
+        readonly Dictionary<string, FileWatch> watches = new Dictionary<string, FileWatch>(StringComparer.OrdinalIgnoreCase);
+        readonly Queue<ClaudeEvent> pending = new Queue<ClaudeEvent>();
+        readonly object gate = new object();
+        bool seeded;
+        bool busy;
+        DateTime nextPoll;
+
+        const long MaxBurstBytes = 4 * 1024 * 1024;
+        const long BurstTailBytes = 65536;
+        const int MaxHeaderBytes = 1024;
+        const int MaxMetaBytes = 4096;
+
+        sealed class FileWatch
+        {
+            public long Offset;
+            public long Written;
+            public bool MetaChecked;
+            public bool IsSubagent;
+            public string SessionId;
+            public string LastTurn;
+        }
+
+        static readonly Regex EventMsgPrefix = new Regex(
+            @"^\s*\{[^}]*""type""\s*:\s*""event_msg""",
+            RegexOptions.CultureInvariant);
+        static readonly Regex PayloadKind = new Regex(
+            @"""type""\s*:\s*""(?<kind>task_started|task_complete|turn_aborted)""",
+            RegexOptions.CultureInvariant);
+        static readonly Regex TurnIdRegex = new Regex(
+            @"""turn_id""\s*:\s*""(?<turn>[0-9a-fA-F-]+)""",
+            RegexOptions.CultureInvariant);
+        static readonly Regex SubagentMeta = new Regex(
+            @"""parent_thread_id""\s*:\s*""|""source""\s*:\s*\{\s*""subagent""",
+            RegexOptions.CultureInvariant);
+
+        public CodexSessionWatcher()
+            : this(Path.Combine(
+                Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"),
+                "sessions"), DateTime.UtcNow)
+        {
+        }
+
+        public CodexSessionWatcher(string sessionsRoot, DateTime startUtc)
+        {
+            root = sessionsRoot;
+            startedUtc = startUtc;
+        }
+
+        public List<ClaudeEvent> Poll(DateTime utc)
+        {
+            List<ClaudeEvent> result = new List<ClaudeEvent>();
+            lock (gate)
+            {
+                while (pending.Count > 0) result.Add(pending.Dequeue());
+                if (busy || utc < nextPoll) return result;
+                nextPoll = utc.AddSeconds(1);
+                busy = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    List<ClaudeEvent> found = ScanOnce(utc);
+                    if (found.Count > 0)
+                    {
+                        lock (gate)
+                        {
+                            for (int i = 0; i < found.Count; i++) pending.Enqueue(found[i]);
+                        }
+                    }
+                }
+                catch (Exception) { /* Optional read-only watcher must never stop the pet. */ }
+                finally { lock (gate) busy = false; }
+            });
+            return result;
+        }
+
+        List<string> CandidateDirs(DateTime utc)
+        {
+            List<string> dirs = new List<string>();
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return dirs;
+            dirs.Add(root);
+
+            DateTime local = utc.ToLocalTime();
+            DateTime[] dates = new DateTime[] { utc, utc.AddDays(-1), local, local.AddDays(-1) };
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            seen.Add(root);
+            for (int i = 0; i < dates.Length; i++)
+            {
+                string d = Path.Combine(root,
+                    dates[i].Year.ToString("D4"),
+                    dates[i].Month.ToString("D2"),
+                    dates[i].Day.ToString("D2"));
+                if (seen.Add(d) && Directory.Exists(d)) dirs.Add(d);
+            }
+            return dirs;
+        }
+
+        static string ExtractSessionGuid(string filePath)
+        {
+            string name = Path.GetFileNameWithoutExtension(filePath);
+            if (string.IsNullOrEmpty(name) || name.Length < 37) return null;
+            string tail = name.Substring(name.Length - 36);
+            if (name[name.Length - 37] != '-') return null;
+            Guid g;
+            if (!Guid.TryParseExact(tail, "D", out g)) return null;
+            return tail;
+        }
+
+        static bool CheckSubagentHeader(string path, out bool checkedDone)
+        {
+            checkedDone = false;
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (fs.Length == 0) return false;
+                    int toRead = (int)Math.Min(fs.Length, MaxMetaBytes);
+                    byte[] buf = new byte[toRead];
+                    int read = fs.Read(buf, 0, toRead);
+                    if (read <= 0) return false;
+                    int nl = Array.IndexOf(buf, (byte)10, 0, read);
+                    if (nl < 0 && fs.Length < MaxMetaBytes) return false; // first line still being written
+                    int len = nl >= 0 ? nl : read;
+                    string meta = Encoding.UTF8.GetString(buf, 0, len);
+                    checkedDone = true;
+                    return SubagentMeta.IsMatch(meta);
+                }
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static ClaudeEvent ParseMetadataLine(string sessionId, string lineHeader, DateTime utc)
+        {
+            if (string.IsNullOrEmpty(lineHeader)) return null;
+            int payloadIdx = lineHeader.IndexOf("\"payload\"", StringComparison.Ordinal);
+            if (payloadIdx <= 0) return null;
+            string prefix = lineHeader.Substring(0, payloadIdx);
+            if (!EventMsgPrefix.IsMatch(prefix)) return null;
+
+            string body = lineHeader.Substring(payloadIdx);
+            Match kindMatch = PayloadKind.Match(body);
+            if (!kindMatch.Success) return null;
+            Match turnMatch = TurnIdRegex.Match(body);
+            if (!turnMatch.Success) return null;
+
+            string turn = turnMatch.Groups["turn"].Value;
+            Guid turnGuid;
+            if (!Guid.TryParseExact(turn, "D", out turnGuid)) return null;
+
+            string kind = kindMatch.Groups["kind"].Value;
+            string mapped = kind == "task_started" ? "UserPromptSubmit"
+                : kind == "task_complete" ? "Stop"
+                : kind == "turn_aborted" ? "Interrupt" : null;
+            if (mapped == null) return null;
+
+            return new ClaudeEvent
+            {
+                Source = CodexHooks.Source,
+                Session = CodexHooks.Source + ":" + sessionId,
+                Turn = turn,
+                Event = mapped,
+                Ticks = utc.Ticks
+            };
+        }
+
+        internal List<ClaudeEvent> ScanOnce(DateTime utc)
+        {
+            List<ClaudeEvent> events = new List<ClaudeEvent>();
+            List<string> dirs = CandidateDirs(utc);
+            DateTime staleCutoff = utc.AddMinutes(-10);
+            DateTime newFileThreshold = startedUtc.AddSeconds(-2);
+
+            for (int d = 0; d < dirs.Count; d++)
+            {
+                string[] files;
+                try { files = Directory.GetFiles(dirs[d], "rollout-*.jsonl"); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string path = files[i];
+                    FileInfo info;
+                    try { info = new FileInfo(path); }
+                    catch (Exception) { continue; }
+                    if (!info.Exists || info.LastWriteTimeUtc < staleCutoff) continue;
+
+                    string sid = ExtractSessionGuid(path);
+                    if (sid == null) continue;
+
+                    FileWatch watch;
+                    if (!watches.TryGetValue(path, out watch))
+                    {
+                        watch = new FileWatch { SessionId = sid };
+                        if (!seeded || info.CreationTimeUtc < newFileThreshold)
+                        {
+                            watch.Offset = info.Length;
+                            watch.Written = info.LastWriteTimeUtc.Ticks;
+                        }
+                        else
+                        {
+                            watch.Offset = 0;
+                            watch.Written = 0;
+                        }
+                        watches[path] = watch;
+                        if (watch.Offset == info.Length)
+                        {
+                            bool done;
+                            if (CheckSubagentHeader(path, out done)) watch.IsSubagent = true;
+                            watch.MetaChecked = done;
+                            continue;
+                        }
+                    }
+
+                    if (!watch.MetaChecked)
+                    {
+                        bool done;
+                        if (CheckSubagentHeader(path, out done)) watch.IsSubagent = true;
+                        watch.MetaChecked = done;
+                    }
+                    if (watch.IsSubagent)
+                    {
+                        watch.Offset = info.Length;
+                        watch.Written = info.LastWriteTimeUtc.Ticks;
+                        continue;
+                    }
+
+                    long length = info.Length;
+                    long written = info.LastWriteTimeUtc.Ticks;
+                    if (length == watch.Offset && written == watch.Written) continue;
+                    if (length < watch.Offset) watch.Offset = 0; // truncated
+
+                    try
+                    {
+                        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        {
+                            length = fs.Length;
+                            if (length < watch.Offset) watch.Offset = 0;
+                            long startOffset = watch.Offset;
+                            if (length - startOffset > MaxBurstBytes)
+                            {
+                                startOffset = Math.Max(0, length - BurstTailBytes);
+                                fs.Position = startOffset;
+                                int skipRead = (int)Math.Min(length - startOffset, BurstTailBytes);
+                                byte[] skipBuf = new byte[skipRead];
+                                int got = fs.Read(skipBuf, 0, skipRead);
+                                int firstNl = got > 0 ? Array.IndexOf(skipBuf, (byte)10, 0, got) : -1;
+                                if (firstNl < 0)
+                                {
+                                    watch.Offset = length;
+                                    watch.Written = written;
+                                    continue;
+                                }
+                                startOffset = startOffset + firstNl + 1;
+                            }
+
+                            fs.Position = startOffset;
+                            byte[] ioBuf = new byte[4096];
+                            byte[] lineBuf = new byte[MaxHeaderBytes];
+                            int lineLen = 0;
+                            long curOffset = startOffset;
+                            long consumedOffset = startOffset;
+                            int n;
+                            while ((n = fs.Read(ioBuf, 0, ioBuf.Length)) > 0)
+                            {
+                                for (int b = 0; b < n; b++)
+                                {
+                                    byte ch = ioBuf[b];
+                                    curOffset++;
+                                    if (ch == 10)
+                                    {
+                                        string header = Encoding.UTF8.GetString(lineBuf, 0, lineLen);
+                                        ClaudeEvent ev = ParseMetadataLine(watch.SessionId, header, utc);
+                                        if (ev != null)
+                                        {
+                                            watch.LastTurn = ev.Turn;
+                                            events.Add(ev);
+                                        }
+                                        lineLen = 0;
+                                        consumedOffset = curOffset;
+                                    }
+                                    else if (lineLen < MaxHeaderBytes)
+                                    {
+                                        lineBuf[lineLen++] = ch;
+                                    }
+                                }
+                            }
+                            watch.Offset = consumedOffset;
+                            watch.Written = written;
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+
+            if (watches.Count > 128)
+            {
+                List<string> staleKeys = new List<string>();
+                foreach (KeyValuePair<string, FileWatch> kv in watches)
+                {
+                    try
+                    {
+                        if (!File.Exists(kv.Key) || File.GetLastWriteTimeUtc(kv.Key) < utc.AddHours(-2))
+                            staleKeys.Add(kv.Key);
+                    }
+                    catch (Exception) { staleKeys.Add(kv.Key); }
+                }
+                for (int i = 0; i < staleKeys.Count; i++) watches.Remove(staleKeys[i]);
+            }
+
+            seeded = true;
+            return events;
         }
     }
 }

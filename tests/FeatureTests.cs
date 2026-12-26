@@ -239,12 +239,136 @@ class FeatureTests
             string cxJson = File.ReadAllText(Path.Combine(pathsNew.CodexHomeDir, "hooks.json"), Encoding.UTF8);
             Check(!cxJson.Contains("Invoke-CodexHook.ps1") && cxJson.Contains("--codex-hook") && cxJson.Contains("echo keep"),
                 "Codex hooks replaced legacy ps1 adapter and preserved user hooks");
+            Check(cxJson.Contains("& '") && !cxJson.Contains("\"commandWindows\": \"\\\""),
+                "Codex hooks with spaces use PowerShell call operator '&'");
             Check(AgentIntegrations.DetectCodex(pathsNew).HooksConnected, "Codex hooks detected Connected");
+            Check(AgentIntegrations.DetectCodex(pathsNew).State == AgentStatusKind.Partial,
+                "Codex hooks with valid format are not flagged NeedsUpdate (got " + AgentIntegrations.DetectCodex(pathsNew).State + ")");
+
+            // Safe bare path (no spaces/special chars) should emit unquoted bare path
+            string safeCodexDir = Path.Combine(tempDir, "codex-safe");
+            AgentPaths pathsSafe = new AgentPaths
+            {
+                PetExePath = @"C:\ClawdPetTest\ClawdPet.exe",
+                CodexHomeDir = safeCodexDir
+            };
+            // Seed legacy double-quoted command -> must be detected as NeedsUpdate
+            Directory.CreateDirectory(safeCodexDir);
+            string legacyQuoted = "\\\"C:\\\\ClawdPetTest\\\\ClawdPet.exe\\\" --codex-hook";
+            StringBuilder legacySb = new StringBuilder();
+            legacySb.Append("{\"hooks\":{");
+            string[] cxEvs = { "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "Stop", "Interrupt", "SessionEnd" };
+            for (int ei = 0; ei < cxEvs.Length; ei++)
+            {
+                if (ei > 0) legacySb.Append(',');
+                legacySb.Append("\"" + cxEvs[ei] + "\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"" + legacyQuoted + "\",\"commandWindows\":\"" + legacyQuoted + "\",\"timeout\":3}]}]");
+            }
+            legacySb.Append("}}");
+            File.WriteAllText(Path.Combine(safeCodexDir, "hooks.json"), legacySb.ToString(), new UTF8Encoding(false));
+            AgentStatus cxOldQuoted = AgentIntegrations.DetectCodex(pathsSafe);
+            Check(cxOldQuoted.State == AgentStatusKind.NeedsUpdate, "Legacy double-quoted Codex hook detected NeedsUpdate (got " + cxOldQuoted.State + ")");
+            Check(AgentIntegrations.ConnectCodexHooks(pathsSafe).Ok, "Upgrade legacy double-quoted Codex hooks");
+            string cxSafeJson = File.ReadAllText(Path.Combine(safeCodexDir, "hooks.json"), Encoding.UTF8);
+            Check(cxSafeJson.Contains("\"commandWindows\": \"C:\\\\ClawdPetTest\\\\ClawdPet.exe --codex-hook\""),
+                "Safe bare path emits unquoted Codex hook command");
+            AgentStatus cxSafeSt = AgentIntegrations.DetectCodex(pathsSafe);
+            Check(cxSafeSt.HooksConnected && cxSafeSt.State == AgentStatusKind.Partial,
+                "Upgraded safe Codex hooks are current (got " + cxSafeSt.State + ")");
+
             Check(AgentIntegrations.DisconnectCodexHooks(pathsNew).Ok, "Codex hooks disconnect");
             string cxAfter = File.ReadAllText(Path.Combine(pathsNew.CodexHomeDir, "hooks.json"), Encoding.UTF8);
             Check(cxAfter.Contains("echo keep") && !cxAfter.Contains("--codex-hook"), "Codex hooks disconnect preserves user hooks");
 
-            Console.WriteLine("SUCCESS: " + checks + " v2.1 feature & integration checks");
+            // 10. CodexSessionWatcher unit tests (zero-config read-only metadata tailer)
+            string watchRoot = Path.Combine(tempDir, "codex-sessions");
+            Directory.CreateDirectory(watchRoot);
+            DateTime baseUtc = DateTime.UtcNow;
+            string mainId = "01a2b1bb-1629-7c53-a64a-9e5ed800dc02";
+            string turnA = "01a2b1bb-16b4-7c83-8e81-70dc48e129bd";
+            string turnB = "01a2b1bb-16b4-7c83-8e81-70dc48e129be";
+            string mainFile = Path.Combine(watchRoot, "rollout-2026-12-26T17-00-00-" + mainId + ".jsonl");
+            string metaMain = "{\"timestamp\":\"2026-12-26T09:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"" + mainId + "\",\"parent_thread_id\":null,\"source\":\"vscode\"}}\n";
+            string histDone = "{\"timestamp\":\"2026-12-26T09:00:01Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"01a2b1bb-0000-0000-0000-000000000001\"}}\n";
+            File.WriteAllText(mainFile, metaMain + histDone, new UTF8Encoding(false));
+
+            CodexSessionWatcher watcher = new CodexSessionWatcher(watchRoot, baseUtc);
+            System.Collections.Generic.List<ClaudeEvent> ev0 = watcher.ScanOnce(baseUtc);
+            Check(ev0.Count == 0, "CodexSessionWatcher does not replay pre-existing history");
+
+            // Append task_started
+            string startA = "{\"timestamp\":\"2026-12-26T09:00:02Z\",\"ordinal\":2,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"" + turnA + "\",\"prompt\":\"PRIVATE_PROMPT\"}}\n";
+            File.AppendAllText(mainFile, startA, new UTF8Encoding(false));
+            System.Collections.Generic.List<ClaudeEvent> ev1 = watcher.ScanOnce(baseUtc.AddSeconds(1));
+            Check(ev1.Count == 1 && ev1[0].Event == "UserPromptSubmit" && ev1[0].Turn == turnA && ev1[0].Session == "codex-hook:" + mainId,
+                "CodexSessionWatcher detects task_started");
+
+            // Append partial task_complete (no trailing newline) -> waits
+            string completeA = "{\"timestamp\":\"2026-12-26T09:00:03Z\",\"ordinal\":3,\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"" + turnA + "\",\"last_agent_message\":\"PRIVATE_REPLY_" + new string('x', 5000) + "\"}}";
+            File.AppendAllText(mainFile, completeA, new UTF8Encoding(false));
+            Check(watcher.ScanOnce(baseUtc.AddSeconds(2)).Count == 0, "CodexSessionWatcher waits for newline on partial line");
+
+            // Finish line with newline -> emits Stop without PRIVATE content
+            File.AppendAllText(mainFile, "\n", new UTF8Encoding(false));
+            System.Collections.Generic.List<ClaudeEvent> ev2 = watcher.ScanOnce(baseUtc.AddSeconds(3));
+            Check(ev2.Count == 1 && ev2[0].Event == "Stop" && ev2[0].Turn == turnA, "CodexSessionWatcher emits Stop after newline");
+            string serializedEv2 = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(ev2[0]);
+            Check(!serializedEv2.Contains("PRIVATE_"), "CodexSessionWatcher retains no private prompt or reply");
+
+            // Append turn_aborted -> emits Interrupt
+            string abortB = "{\"timestamp\":\"2026-12-26T09:00:04Z\",\"ordinal\":4,\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"turn_id\":\"" + turnB + "\",\"reason\":\"interrupted\"}}\n";
+            File.AppendAllText(mainFile, abortB, new UTF8Encoding(false));
+            System.Collections.Generic.List<ClaudeEvent> ev3 = watcher.ScanOnce(baseUtc.AddSeconds(4));
+            Check(ev3.Count == 1 && ev3[0].Event == "Interrupt" && ev3[0].Turn == turnB, "CodexSessionWatcher detects turn_aborted");
+
+            // Subagent files must be ignored (both parent_thread_id and source.subagent)
+            string subId1 = "01a2b1bc-5f6e-72d0-b8d2-15fcc7234570";
+            string subFile1 = Path.Combine(watchRoot, "rollout-2026-12-26T17-01-00-" + subId1 + ".jsonl");
+            File.WriteAllText(subFile1,
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + subId1 + "\",\"parent_thread_id\":\"" + mainId + "\"}}\n"
+                + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"" + turnB + "\"}}\n",
+                new UTF8Encoding(false));
+            string subId2 = "01a2b1bc-8ce9-7bc2-a722-98f22425c1e1";
+            string subFile2 = Path.Combine(watchRoot, "rollout-2026-12-26T17-02-00-" + subId2 + ".jsonl");
+            File.WriteAllText(subFile2,
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + subId2 + "\",\"source\":{\"subagent\":{\"other\":\"guardian\"}}}}\n"
+                + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"" + turnB + "\"}}\n",
+                new UTF8Encoding(false));
+            Check(watcher.ScanOnce(baseUtc.AddSeconds(5)).Count == 0, "CodexSessionWatcher ignores subagent rollouts");
+
+            // Brand new main session created after startUtc reads from offset 0
+            string mainId2 = "01a2b1bb-9999-7c53-a64a-9e5ed800dc09";
+            string mainFile2 = Path.Combine(watchRoot, "rollout-2026-12-26T17-03-00-" + mainId2 + ".jsonl");
+            File.WriteAllText(mainFile2,
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + mainId2 + "\",\"parent_thread_id\":null,\"source\":\"vscode\"}}\n"
+                + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"" + turnB + "\"}}\n",
+                new UTF8Encoding(false));
+            System.Collections.Generic.List<ClaudeEvent> ev4 = watcher.ScanOnce(baseUtc.AddSeconds(6));
+            Check(ev4.Count == 1 && ev4[0].Event == "UserPromptSubmit" && ev4[0].Session == "codex-hook:" + mainId2,
+                "CodexSessionWatcher captures brand-new main session from offset 0");
+
+            // Dedupe between native Hooks and CodexSessionWatcher for same turn_id
+            ClaudeLink dedupeLink = new ClaudeLink(Path.Combine(tempDir, "dedupe-bridge"));
+            long dt = baseUtc.Ticks;
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "PreToolUse", Tool = "exec", Ticks = dt });
+            dedupeLink.Select(new DateTime(dt));
+            Check(dedupeLink.Current != null && dedupeLink.Current.Event == "PreToolUse" && dedupeLink.Current.Thinking && dedupeLink.Current.Text.StartsWith("ChatGPT · "),
+                "PreToolUse with exec tool keeps active ChatGPT working state");
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "UserPromptSubmit", Ticks = dt + 10 });
+            dedupeLink.Select(new DateTime(dt + 10));
+            Check(dedupeLink.Current != null && dedupeLink.Current.Event == "PreToolUse",
+                "Duplicate UserPromptSubmit for same turn does not overwrite PreToolUse");
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "PermissionRequest", Ticks = dt + 20 });
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "UserPromptSubmit", Ticks = dt + 30 });
+            dedupeLink.Select(new DateTime(dt + 30));
+            Check(dedupeLink.Current != null && dedupeLink.Current.Kind == "waiting",
+                "Duplicate UserPromptSubmit for same turn does not overwrite PermissionRequest");
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "Stop", Ticks = dt + 40 });
+            dedupeLink.Accept(new ClaudeEvent { Source = CodexHooks.Source, Session = "codex-hook:" + mainId, Turn = turnA, Event = "UserPromptSubmit", Ticks = dt + 50 });
+            dedupeLink.Select(new DateTime(dt + 50));
+            Check(dedupeLink.Current != null && dedupeLink.Current.Kind == "done",
+                "Late UserPromptSubmit for same turn cannot revive completed turn");
+
+            Console.WriteLine("SUCCESS: " + checks + " v2.1.1 feature & integration checks");
             return 0;
         }
         finally

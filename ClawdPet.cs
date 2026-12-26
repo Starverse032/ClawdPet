@@ -36,7 +36,7 @@ namespace ClawdPet
     // ------------------------------------------------------------------ 入口
     static class Program
     {
-        public const string Version = "2.1.0";
+        public const string Version = "2.1.1";
         [STAThread]
         static int Main(string[] args)
         {

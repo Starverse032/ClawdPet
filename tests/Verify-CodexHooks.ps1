@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$PetPath)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -51,4 +51,41 @@ Send-Hook '{"session_id":"test","hook_event_name":"SubagentStop"}'
 Send-Hook '{"session_id":"test","hook_event_name":"Stop","agent_id":"child"}'
 if (@(Get-ChildItem -LiteralPath $eventDir -Filter 'event-*.json').Count -ne 10) { throw 'Invalid or child hook accepted' }
 Write-Output 'PASS all 10 real Windows shell/adapter/exe hook inputs; no stdout/stderr; no conversation content; malformed and child inputs ignored'
+
+# Verify direct PowerShell invocation (how Codex executes commandWindows on Windows)
+function Send-PowerShellHook([string]$PsCommand, [string]$OutDir) {
+    if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = 'powershell.exe'
+    $info.Arguments = '-NoProfile -NonInteractive -Command "' + $PsCommand.Replace('"', '\"') + '"'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.EnvironmentVariables['CLAWD_BRIDGE_DIR'] = $OutDir
+    $info.EnvironmentVariables['CLAWD_NO_AUTO_START'] = '1'
+    $proc = [Diagnostics.Process]::Start($info)
+    $writer = New-Object IO.StreamWriter($proc.StandardInput.BaseStream, (New-Object Text.UTF8Encoding($false)))
+    $writer.Write('{"session_id":"ps-test","turn_id":"turn-ps","hook_event_name":"UserPromptSubmit","prompt":"PRIVATE_中文测试"}')
+    $writer.Close()
+    if (-not $proc.WaitForExit(8000)) { $proc.Kill(); throw 'PowerShell hook exceeded deadline' }
+    $so = $proc.StandardOutput.ReadToEnd()
+    $se = $proc.StandardError.ReadToEnd()
+    $rc = $proc.ExitCode
+    $proc.Dispose()
+    if ($rc -ne 0 -or $so -ne '' -or $se -ne '') { throw "PowerShell hook failed ($PsCommand): rc=$rc out='$so' err='$se'" }
+    $evFiles = @(Get-ChildItem -LiteralPath $OutDir -Filter 'event-*.json')
+    if ($evFiles.Count -ne 1) { throw "PowerShell hook expected 1 event, got $($evFiles.Count) for: $PsCommand" }
+    if (Select-String -Path $evFiles[0].FullName -Pattern 'PRIVATE_') { throw 'PowerShell hook leaked private data' }
+}
+
+$psDir1 = Join-Path $testDir 'ps-call-op'
+$psQuoted = "& '" + $PetPath.Replace("'", "''") + "' --codex-hook"
+Send-PowerShellHook $psQuoted $psDir1
+if ($PetPath -match '^[A-Za-z0-9:\\/_.\-]+$') {
+    $psDir2 = Join-Path $testDir 'ps-bare'
+    Send-PowerShellHook ($PetPath + ' --codex-hook') $psDir2
+}
+Write-Output 'PASS direct PowerShell execution of Codex hook command (UTF-8 stdin, zero stdout/stderr, no private leak)'
 Write-Output "Evidence: $testDir"
